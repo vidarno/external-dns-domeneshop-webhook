@@ -99,9 +99,9 @@ metadata:
   name: $HOST_LABEL
   namespace: default
   annotations:
-    external-dns.alpha.kubernetes.io/hostname: $HOST_LABEL.$DOMAIN
-    external-dns.alpha.kubernetes.io/target: 192.0.2.10   # TEST-NET-1, never routable
-    external-dns.alpha.kubernetes.io/ttl: "300"
+    external-dns.kubernetes.io/hostname: $HOST_LABEL.$DOMAIN
+    external-dns.kubernetes.io/target: 192.0.2.10   # TEST-NET-1, never routable
+    external-dns.kubernetes.io/ttl: "300"
 spec:
   ports:
     - port: 80
