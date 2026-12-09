@@ -4,11 +4,12 @@
 #
 #   dev/kind-test.sh up       build image, create kind cluster, install external-dns + webhook
 #   dev/kind-test.sh create   create a Service whose annotations make external-dns create a record
+#   dev/kind-test.sh update   change target and TTL on the Service (record should be updated in place)
 #   dev/kind-test.sh check    list matching records via the Domeneshop API
 #   dev/kind-test.sh delete   delete the Service (policy=sync should remove the record)
 #   dev/kind-test.sh logs     follow external-dns + webhook logs
 #   dev/kind-test.sh down     delete the kind cluster
-#   dev/kind-test.sh all      up, create, wait, check, delete, wait, check
+#   dev/kind-test.sh all      up, create, check, update, check, delete, check
 #
 # Credentials come from dev/secret.env (gitignored, see dev/secret.env.example).
 # Only records named ed-kind-test.$DOMAIN are touched; use a domain you can afford to test on.
@@ -121,6 +122,14 @@ cmd_check() {
     | jq -r --arg h "$HOST_LABEL" '.[]|select(.host|test($h))|[.id,.type,.host,.data,.ttl]|@tsv'
 }
 
+# Change target and TTL; external-dns should update the existing A record (new data, TTL 600).
+cmd_update() {
+  kc annotate service "$HOST_LABEL" -n default --overwrite \
+    external-dns.kubernetes.io/target=192.0.2.11 \
+    external-dns.kubernetes.io/ttl=600
+  echo ">> updated Service (target 192.0.2.11, ttl 600). After ~30-60s, dev/kind-test.sh check should show it"
+}
+
 cmd_delete() {
   kc delete service "$HOST_LABEL" -n default --ignore-not-found
   echo ">> deleted Service; policy=sync should remove the records within ~30-60s. Then: dev/kind-test.sh check"
@@ -137,12 +146,14 @@ cmd_down() {
 cmd_all() {
   cmd_up; cmd_create
   echo ">> waiting 75s for sync"; sleep 75; cmd_check
+  cmd_update
+  echo ">> waiting 75s for update"; sleep 75; cmd_check
   cmd_delete
   echo ">> waiting 75s for cleanup"; sleep 75; cmd_check
   echo ">> done (cluster left running; dev/kind-test.sh down to remove it)"
 }
 
 case "${1:-}" in
-  up|create|check|delete|logs|down|all) "cmd_$1" ;;
-  *) sed -n '2,13p' "$0"; exit 1 ;;
+  up|create|update|check|delete|logs|down|all) "cmd_$1" ;;
+  *) sed -n '2,15p' "$0"; exit 1 ;;
 esac
