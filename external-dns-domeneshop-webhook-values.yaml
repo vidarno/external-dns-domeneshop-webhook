@@ -1,12 +1,6 @@
-image:
-  registry: registry.k8s.io
-  repository: external-dns/external-dns
-  tag: v0.24.0
-
-# restrict to namespace
-# namespace: external-dns 
-
-provider: webhook
+# Values for the official external-dns chart:
+#   helm repo add external-dns https://kubernetes-sigs.github.io/external-dns/
+# Tested with chart 1.24.0 (external-dns v0.24.0).
 
 # Required since external-dns v0.22 (no default). Start with upsert-only; it never deletes.
 # Switch to sync only after the annotations are migrated, see "Upgrading to external-dns v0.24" in the README.
@@ -15,37 +9,29 @@ policy: upsert-only
 # Must be unique per cluster/deployment sharing a domain. external-dns only touches records
 # whose TXT ownership record carries this id. Changing it later orphans existing records.
 txtOwnerId: my-cluster
+txtPrefix: external-dns
 
+# Only manage these domains (recommended).
+# domainFilters:
+#   - example.com
+
+sources:
+  - service
+  - ingress
+
+# Migration aid: also read the old external-dns.alpha.kubernetes.io/ annotations.
+# Remove once all resources use external-dns.kubernetes.io/ (upstream will drop the flag).
 extraArgs:
-  webhook-provider-url: http://localhost:8888
-  txt-prefix: external-dns
-  # Migration aid: also read the old external-dns.alpha.kubernetes.io/ annotations.
-  # Remove once all resources use external-dns.kubernetes.io/ (upstream will drop the flag).
-  enable-legacy-annotation-prefix: true
+  - --enable-legacy-annotation-prefix
 
-sidecars:
-  - name: external-dns-domeneshop-webhook
-    image: ghcr.io/vidarno/external-dns-domeneshop-webhook:latest
-    ports:
-      - containerPort: 8888
-        name: http
-      - containerPort: 8080
-        name: healthz
-    # livenessProbe:
-    #   httpGet:
-    #     path: /healthz
-    #     port: healthz
-    #   initialDelaySeconds: 10
-    #   timeoutSeconds: 5
-    # readinessProbe:
-    #   httpGet:
-    #     path: /healthz
-    #     port: healthz
-    #   initialDelaySeconds: 10
-    #   timeoutSeconds: 5
+provider:
+  name: webhook
+  webhook:
+    image:
+      repository: ghcr.io/vidarno/external-dns-domeneshop-webhook
+      tag: latest   # pin to a released version, e.g. 0.2.0
     env:
-      # - name: LOG_LEVEL
-      #   value: debug
+      # LOG_LEVEL is not read by the webhook at the moment.
       - name: TOKEN
         valueFrom:
           secretKeyRef:

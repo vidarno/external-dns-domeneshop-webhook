@@ -11,13 +11,15 @@ kubectl create secret generic external-dns-domeneshop-webhook \
   --from-literal=TOKEN=value1 \
   --from-literal=SECRET=value2
 
-Install external-dns and use values-file to configure domeneshop-webhook as sidecar:
+Install external-dns with the official chart (https://kubernetes-sigs.github.io/external-dns/) and use the values-file to configure domeneshop-webhook as the webhook provider. Edit `txtOwnerId` (unique per cluster) and preferably set `domainFilters` first:
 
-helm install external-dns oci://registry-1.docker.io/bitnamicharts/external-dns -f external-dns-domeneshop-webhook-values.yaml
+helm repo add external-dns https://kubernetes-sigs.github.io/external-dns/
 
-If you want external-dns to also allow deletion of records add --set policy=sync:
+helm install external-dns external-dns/external-dns -f external-dns-domeneshop-webhook-values.yaml
 
-helm install external-dns oci://registry-1.docker.io/bitnamicharts/external-dns -f external-dns-domeneshop-webhook-values.yaml --set policy=sync
+If you want external-dns to also allow deletion of records add --set policy=sync (see the upgrade section below before doing this):
+
+helm upgrade external-dns external-dns/external-dns -f external-dns-domeneshop-webhook-values.yaml --set policy=sync
 
 
 # Upgrading to external-dns v0.24
@@ -53,7 +55,7 @@ While developing the webhook, point external-dns to the Docker gateway IP-addres
 
 Install external-dns via Helm: 
 
-  helm upgrade my-release oci://registry-1.docker.io/bitnamicharts/external-dns
+  helm upgrade --install external-dns external-dns/external-dns -f external-dns-domeneshop-webhook-values.yaml
 
 Edit deployment to pass these args to use a locally-running webhook:
 
