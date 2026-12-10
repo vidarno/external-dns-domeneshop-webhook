@@ -8,9 +8,20 @@ image:
 
 provider: webhook
 
+# Required since external-dns v0.22 (no default). Start with upsert-only; it never deletes.
+# Switch to sync only after the annotations are migrated, see "Upgrading to external-dns v0.24" in the README.
+policy: upsert-only
+
+# Must be unique per cluster/deployment sharing a domain. external-dns only touches records
+# whose TXT ownership record carries this id. Changing it later orphans existing records.
+txtOwnerId: my-cluster
+
 extraArgs:
   webhook-provider-url: http://localhost:8888
   txt-prefix: external-dns
+  # Migration aid: also read the old external-dns.alpha.kubernetes.io/ annotations.
+  # Remove once all resources use external-dns.kubernetes.io/ (upstream will drop the flag).
+  enable-legacy-annotation-prefix: true
 
 sidecars:
   - name: external-dns-domeneshop-webhook
