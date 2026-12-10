@@ -1,3 +1,6 @@
 .vscode
 .ignore
 __debug_bin*
+
+# Local kind test credentials - never commit
+dev/secret.env

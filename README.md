@@ -11,14 +11,27 @@ kubectl create secret generic external-dns-domeneshop-webhook \
   --from-literal=TOKEN=value1 \
   --from-literal=SECRET=value2
 
-Install external-dns and use values-file to configure domeneshop-webhook as sidecar:
+Install external-dns with the official chart (https://kubernetes-sigs.github.io/external-dns/) and use the values-file to configure domeneshop-webhook as the webhook provider. Edit `txtOwnerId` (unique per cluster) and preferably set `domainFilters` first:
 
-helm install external-dns oci://registry-1.docker.io/bitnamicharts/external-dns -f external-dns-domeneshop-webhook-values.yaml
+helm repo add external-dns https://kubernetes-sigs.github.io/external-dns/
 
-If you want external-dns to also allow deletion of records add --set policy=sync:
+helm install external-dns external-dns/external-dns -f external-dns-domeneshop-webhook-values.yaml
 
-helm install external-dns oci://registry-1.docker.io/bitnamicharts/external-dns -f external-dns-domeneshop-webhook-values.yaml --set policy=sync
+If you want external-dns to also allow deletion of records add --set policy=sync (see the upgrade section below before doing this):
 
+helm upgrade external-dns external-dns/external-dns -f external-dns-domeneshop-webhook-values.yaml --set policy=sync
+
+
+# Upgrading to external-dns v0.24
+
+This version is tested with external-dns v0.24.0. Upgrading from v0.21 or older crosses breaking changes in external-dns itself (v0.22 and v0.23 release notes):
+
+1. **Annotation prefix.** The default prefix is now `external-dns.kubernetes.io/`; the old `external-dns.alpha.kubernetes.io/` is no longer read. Resources that only have old-prefix annotations stop producing records. With `policy=sync` external-dns then **deletes the records it owns for them**; with `upsert-only` they are left unmaintained. The values file enables `enable-legacy-annotation-prefix` so both prefixes work during migration. Migrate the annotations, then remove the flag (upstream will remove it).
+2. **`--policy` has no default.** Set it explicitly. Use `upsert-only` for the first rollout and move to `sync` only when the sync log shows no unexpected deletions.
+3. **Owner id.** external-dns only changes records whose TXT ownership record has its own `txt-owner-id`. Give each cluster that shares a domain a unique `txtOwnerId`. Clusters sharing the default id (`default`) treat each other's records as their own, and with `sync` can delete them. Changing the id later orphans existing records.
+4. **TXT format.** The ownership TXT record format changed between v0.14 and v0.24. v0.24 still reads the old format, but watch the first sync in a test cluster.
+
+Suggested rollout per cluster: set `policy=upsert-only`, a unique `txtOwnerId` and the legacy-prefix flag, upgrade, check the external-dns log for unexpected "Desired change" lines, migrate annotations, remove the legacy flag, and only then consider `sync`.
 
 # Domeneshop API
 
@@ -42,7 +55,7 @@ While developing the webhook, point external-dns to the Docker gateway IP-addres
 
 Install external-dns via Helm: 
 
-  helm upgrade my-release oci://registry-1.docker.io/bitnamicharts/external-dns
+  helm upgrade --install external-dns external-dns/external-dns -f external-dns-domeneshop-webhook-values.yaml
 
 Edit deployment to pass these args to use a locally-running webhook:
 
