@@ -49,6 +49,18 @@ internal/client/domeneshop.go - client for Domeneshop API
 
 internal/provider/domeneshop.go - Functions that use Domeneshop API for calls from the webserver-routes
 
+# Local test in kind
+
+`dev/kind-test.sh` builds the image from the current checkout, loads it into a local kind cluster and installs the official external-dns chart with the webhook as sidecar, against the real Domeneshop API.
+
+Requires docker or podman, kind, kubectl, helm and jq.
+
+    cp dev/secret.env.example dev/secret.env   # gitignored; fill in TOKEN, SECRET and a test DOMAIN
+    chmod 600 dev/secret.env
+    dev/kind-test.sh all                       # or: up, create, check, delete, logs, down
+
+Only records named `ed-kind-test.<DOMAIN>` (plus their TXT ownership records) are created and deleted. external-dns runs with `policy=sync`, restricted by `--domain-filter=<DOMAIN>` and TXT owner id `kind-test`, so use a domain where that is acceptable.
+
 # Development
 
 While developing the webhook, point external-dns to the Docker gateway IP-address on the host ( 172.17.0.1 )

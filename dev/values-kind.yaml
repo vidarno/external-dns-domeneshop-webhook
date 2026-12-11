@@ -1,0 +1,29 @@
+# Values for the official external-dns chart (https://kubernetes-sigs.github.io/external-dns/)
+# used by dev/kind-test.sh. Domain filter is passed on the command line from DOMAIN.
+logLevel: debug
+sources:
+  - service
+policy: sync           # needed to verify deletion; safe because of domainFilters + txtOwnerId
+registry: txt
+txtOwnerId: kind-test
+txtPrefix: external-dns
+interval: 30s
+
+provider:
+  name: webhook
+  webhook:
+    image:
+      repository: external-dns-domeneshop-webhook
+      tag: dev
+      pullPolicy: Never        # image is side-loaded into kind
+    env:
+      - name: TOKEN
+        valueFrom:
+          secretKeyRef:
+            name: external-dns-domeneshop-webhook
+            key: TOKEN
+      - name: SECRET
+        valueFrom:
+          secretKeyRef:
+            name: external-dns-domeneshop-webhook
+            key: SECRET

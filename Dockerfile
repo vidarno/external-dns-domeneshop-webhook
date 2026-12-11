@@ -7,6 +7,8 @@
 FROM golang:1.27.3 AS builder
 LABEL org.opencontainers.image.source="https://github.com/vidarno/external-dns-domeneshop-webhook"
 
+ARG TARGETARCH
+
 WORKDIR /src/
 COPY go.mod go.sum ./
 
@@ -14,7 +16,7 @@ RUN go mod download
 
 COPY ./ ./
 
-RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH:-amd64} \
     go build \
     -trimpath \
     -ldflags="-w -s" \
