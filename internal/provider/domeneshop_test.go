@@ -2,6 +2,7 @@ package provider
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -71,12 +72,12 @@ func TestHostConversion(t *testing.T) {
 
 func TestEndpointToDnsRecord(t *testing.T) {
 	ep := endpoint.NewEndpointWithTTL("example.com", "A", 0, "1.2.3.4")
-	r := endpointToDnsRecord("example.com", ep, "1.2.3.4")
+	r := endpointToDnsRecord(context.Background(), "example.com", ep, "1.2.3.4")
 	if r.Host != "@" || r.TTL != 3600 || r.Data != "1.2.3.4" || r.Type != "A" {
 		t.Errorf("unexpected record %+v", r)
 	}
 	ep = endpoint.NewEndpointWithTTL("app.example.com", "CNAME", 300, "target.example.no")
-	r = endpointToDnsRecord("example.com", ep, "target.example.no")
+	r = endpointToDnsRecord(context.Background(), "example.com", ep, "target.example.no")
 	if r.Host != "app" || r.TTL != 300 {
 		t.Errorf("unexpected record %+v", r)
 	}
@@ -96,7 +97,7 @@ func TestEndpointToDnsRecordTTL(t *testing.T) {
 	}
 	for _, tt := range tests {
 		ep := endpoint.NewEndpointWithTTL("example.com", "A", tt.in, "1.2.3.4")
-		if r := endpointToDnsRecord("example.com", ep, "1.2.3.4"); r.TTL != tt.want {
+		if r := endpointToDnsRecord(context.Background(), "example.com", ep, "1.2.3.4"); r.TTL != tt.want {
 			t.Errorf("ttl %d: got %d, want %d", tt.in, r.TTL, tt.want)
 		}
 	}
@@ -110,7 +111,7 @@ func TestAdjustEndpointsTTL(t *testing.T) {
 	}
 	body, _ := json.Marshal(in)
 	p := NewProvider("token", "secret")
-	out, err := p.AdjustEndpoints(io.NopCloser(bytes.NewReader(body)))
+	out, err := p.AdjustEndpoints(context.Background(), io.NopCloser(bytes.NewReader(body)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,7 +153,7 @@ func TestParseMXTarget(t *testing.T) {
 
 func TestEndpointToDnsRecordMX(t *testing.T) {
 	ep := endpoint.NewEndpointWithTTL("example.com", "MX", 0, "10 mx1.example.com.", "20 mx2.example.com.")
-	r := endpointToDnsRecord("example.com", ep, "20 mx2.example.com.")
+	r := endpointToDnsRecord(context.Background(), "example.com", ep, "20 mx2.example.com.")
 	if r.Type != "MX" || r.Host != "@" || r.Data != "mx2.example.com" || r.Priority != 20 || r.TTL != 3600 {
 		t.Errorf("unexpected record %+v", r)
 	}
@@ -215,7 +216,7 @@ func TestRecords(t *testing.T) {
 		},
 	}, false)
 
-	eps, err := p.Records()
+	eps, err := p.Records(context.Background())
 	if err != nil {
 		t.Fatalf("Records() error: %v", err)
 	}
@@ -239,7 +240,7 @@ func TestRecords(t *testing.T) {
 
 func TestRecordsAPIError(t *testing.T) {
 	p := newTestProvider(t, nil, true)
-	if _, err := p.Records(); err == nil {
+	if _, err := p.Records(context.Background()); err == nil {
 		t.Fatal("expected error from Records() when API fails")
 	}
 }
@@ -247,10 +248,10 @@ func TestRecordsAPIError(t *testing.T) {
 func TestGetDomainZoneTerminates(t *testing.T) {
 	// Previously this looped forever for names that did not match on the first attempt.
 	p := newTestProvider(t, nil, false)
-	if zone, ok := getDomainZone(p.domeneshopClient, "a.b.c.example.no"); !ok || zone != "example.no" {
+	if zone, ok := getDomainZone(context.Background(), p.domeneshopClient, "a.b.c.example.no"); !ok || zone != "example.no" {
 		t.Errorf("got (%q, %v), want (example.no, true)", zone, ok)
 	}
-	if _, ok := getDomainZone(p.domeneshopClient, "nodns.org"); ok {
+	if _, ok := getDomainZone(context.Background(), p.domeneshopClient, "nodns.org"); ok {
 		t.Errorf("domain without DNS service must not match")
 	}
 }
