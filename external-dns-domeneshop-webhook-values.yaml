@@ -35,6 +35,7 @@ provider:
       # and LOG_FORMAT (text or json; default text), e.g.
       #   - name: LOG_LEVEL
       #     value: debug
+      # Also from the next release: DRY_RUN=true logs the record changes instead of applying them.
       - name: TOKEN
         valueFrom:
           secretKeyRef:

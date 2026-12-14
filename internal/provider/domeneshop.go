@@ -18,6 +18,58 @@ import (
 
 type Provider struct {
 	domeneshopClient *domeneshop.Client
+	dryRun           bool
+}
+
+// SetDryRun makes ApplyChanges log what it would create, update and delete
+// without changing anything at Domeneshop. Reading records still works.
+func (p *Provider) SetDryRun(dryRun bool) {
+	p.dryRun = dryRun
+}
+
+// createRecord creates one record target, or only logs it in dry-run mode.
+func (p *Provider) createRecord(ctx context.Context, zone string, ep *endpoint.Endpoint, target string, rec domeneshop.DNSRecord) bool {
+	log := logging.FromContext(ctx).With("name", ep.DNSName, "type", ep.RecordType, "target", target, "ttl", rec.TTL)
+	if p.dryRun {
+		log.Info("dry run: would create record")
+		return true
+	}
+	if !p.domeneshopClient.CreateRecord(zone, rec) {
+		log.Error("failed to create record", "domain", zone)
+		return false
+	}
+	log.Info("created record")
+	return true
+}
+
+// updateRecord updates one record target in place, or only logs it in dry-run mode.
+func (p *Provider) updateRecord(ctx context.Context, zone string, ep *endpoint.Endpoint, target string, oldRec, newRec domeneshop.DNSRecord) bool {
+	log := logging.FromContext(ctx).With("name", ep.DNSName, "type", ep.RecordType, "target", target, "ttl", newRec.TTL, "old_ttl", oldRec.TTL)
+	if p.dryRun {
+		log.Info("dry run: would update record")
+		return true
+	}
+	if !p.domeneshopClient.UpdateRecord(zone, oldRec, newRec) {
+		log.Error("failed to update record", "domain", zone)
+		return false
+	}
+	log.Info("updated record")
+	return true
+}
+
+// deleteRecord deletes one record target, or only logs it in dry-run mode.
+func (p *Provider) deleteRecord(ctx context.Context, zone string, ep *endpoint.Endpoint, target string, rec domeneshop.DNSRecord) bool {
+	log := logging.FromContext(ctx).With("name", ep.DNSName, "type", ep.RecordType, "target", target)
+	if p.dryRun {
+		log.Info("dry run: would delete record")
+		return true
+	}
+	if err := p.domeneshopClient.DeleteRecord(zone, rec); err != nil {
+		log.Error("failed to delete record", "domain", zone, "error", err)
+		return false
+	}
+	log.Info("deleted record")
+	return true
 }
 
 func NewProvider(apiToken, apiSecret string) *Provider {
@@ -66,7 +118,9 @@ func (p *Provider) ApplyChanges(ctx context.Context, body io.ReadCloser) (error 
 	log.Info("applying changes",
 		"create", len(changes.Create), "update_old", len(changes.UpdateOld), "update_new", len(changes.UpdateNew), "delete", len(changes.Delete))
 
-	// TODO: Support dry-run
+	if p.dryRun {
+		log.Info("dry run enabled, no changes will be made at Domeneshop")
+	}
 
 	for _, record := range changes.Create {
 		// Is the domain valid ?
@@ -83,12 +137,9 @@ func (p *Provider) ApplyChanges(ctx context.Context, body io.ReadCloser) (error 
 			dnsRecord := endpointToDnsRecord(ctx, domainZone, record, target)
 
 			// Call appropriate Domeneshop-function
-			ok := p.domeneshopClient.CreateRecord(domainZone, dnsRecord)
-			if !ok {
-				log.Error("failed to create record", "name", record.DNSName, "type", record.RecordType, "target", target, "domain", domainZone)
+			if !p.createRecord(ctx, domainZone, record, target, dnsRecord) {
 				return "StatusInternalServerError"
 			}
-			log.Info("created record", "name", record.DNSName, "type", record.RecordType, "target", target, "ttl", dnsRecord.TTL)
 
 		}
 
@@ -122,20 +173,16 @@ func (p *Provider) ApplyChanges(ctx context.Context, body io.ReadCloser) (error 
 			if newTargets[t] {
 				continue
 			}
-			if err := p.domeneshopClient.DeleteRecord(domainZone, endpointToDnsRecord(ctx, domainZone, oldRecord, t)); err != nil {
-				log.Error("failed to delete record", "name", record.DNSName, "type", record.RecordType, "target", t, "error", err)
+			if !p.deleteRecord(ctx, domainZone, oldRecord, t, endpointToDnsRecord(ctx, domainZone, oldRecord, t)) {
 				return "StatusInternalServerError"
 			}
-			log.Info("deleted record", "name", record.DNSName, "type", record.RecordType, "target", t)
 		}
 		for _, t := range record.Targets {
 			newR := endpointToDnsRecord(ctx, domainZone, record, t)
 			if !oldTargets[t] {
-				if !p.domeneshopClient.CreateRecord(domainZone, newR) {
-					log.Error("failed to create record", "name", record.DNSName, "type", record.RecordType, "target", t, "domain", domainZone)
+				if !p.createRecord(ctx, domainZone, record, t, newR) {
 					return "StatusInternalServerError"
 				}
-				log.Info("created record", "name", record.DNSName, "type", record.RecordType, "target", t, "ttl", newR.TTL)
 				continue
 			}
 			oldR := endpointToDnsRecord(ctx, domainZone, oldRecord, t)
@@ -143,11 +190,9 @@ func (p *Provider) ApplyChanges(ctx context.Context, body io.ReadCloser) (error 
 				log.Debug("record unchanged", "name", record.DNSName, "type", record.RecordType, "target", t)
 				continue
 			}
-			if !p.domeneshopClient.UpdateRecord(domainZone, oldR, newR) {
-				log.Error("failed to update record", "name", record.DNSName, "type", record.RecordType, "target", t, "domain", domainZone)
+			if !p.updateRecord(ctx, domainZone, record, t, oldR, newR) {
 				return "StatusInternalServerError"
 			}
-			log.Info("updated record", "name", record.DNSName, "type", record.RecordType, "target", t, "ttl", newR.TTL)
 		}
 
 	}
@@ -167,12 +212,9 @@ func (p *Provider) ApplyChanges(ctx context.Context, body io.ReadCloser) (error 
 			dnsRecord := endpointToDnsRecord(ctx, domainZone, record, target)
 
 			// Call appropriate Domeneshop-function
-			err := p.domeneshopClient.DeleteRecord(domainZone, dnsRecord)
-			if err != nil {
-				log.Error("failed to delete record", "name", record.DNSName, "type", record.RecordType, "target", target, "error", err)
+			if !p.deleteRecord(ctx, domainZone, record, target, dnsRecord) {
 				return "StatusInternalServerError"
 			}
-			log.Info("deleted record", "name", record.DNSName, "type", record.RecordType, "target", target)
 
 		}
 
