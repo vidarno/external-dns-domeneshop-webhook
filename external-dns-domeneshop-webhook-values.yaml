@@ -36,6 +36,8 @@ provider:
       #   - name: LOG_LEVEL
       #     value: debug
       # DRY_RUN=true logs the record changes instead of applying them.
+      # DOMAIN_CACHE_TTL: how long the Domeneshop domain list is cached (seconds or e.g. 30m; default 3600).
+      # Keep it high: Domeneshop blocks API tokens and IPs that call the API too often.
       - name: TOKEN
         valueFrom:
           secretKeyRef:

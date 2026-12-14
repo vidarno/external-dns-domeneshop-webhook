@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -146,5 +147,95 @@ func TestSimpleRecordBodyHasNoPriority(t *testing.T) {
 	c.CreateRecord("example.com", DNSRecord{Host: "www", Type: "A", Data: "1.2.3.4", TTL: 300})
 	if strings.Contains(lastCall(t, calls).body, "priority") {
 		t.Errorf("unexpected priority in %s", lastCall(t, calls).body)
+	}
+}
+
+func countDomainCalls(calls []call) int {
+	n := 0
+	for _, c := range calls {
+		if c.method == "GET" && c.path == "/domains" {
+			n++
+		}
+	}
+	return n
+}
+
+func TestDomainListIsCached(t *testing.T) {
+	var calls []call
+	c := newFakeClient(nil, &calls)
+	clock := time.Now()
+	c.now = func() time.Time { return clock }
+
+	// Many lookups, including the ones every record change makes, cost one API call.
+	for i := 0; i < 5; i++ {
+		if _, err := c.GetDomains(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.GetDomainByName("example.com"); err != nil {
+			t.Fatal(err)
+		}
+		if !c.CreateRecord("example.com", DNSRecord{Host: "a", Type: "A", Data: "1.2.3.4", TTL: 300}) {
+			t.Fatal("create failed")
+		}
+	}
+	if n := countDomainCalls(calls); n != 1 {
+		t.Errorf("expected 1 /domains call, got %d", n)
+	}
+
+	// After the TTL it is fetched again, once.
+	clock = clock.Add(DefaultDomainCacheTTL + time.Second)
+	_, _ = c.GetDomains()
+	_, _ = c.GetDomains()
+	if n := countDomainCalls(calls); n != 2 {
+		t.Errorf("expected 2 /domains calls after expiry, got %d", n)
+	}
+}
+
+func TestDomainCacheDefaultIsOneHour(t *testing.T) {
+	if NewClient("t", "s").domainCacheTTL != time.Hour {
+		t.Error("default domain cache TTL must be 1h")
+	}
+}
+
+func TestDomainCacheTTLZeroDisablesCache(t *testing.T) {
+	var calls []call
+	c := newFakeClient(nil, &calls)
+	c.SetDomainCacheTTL(0)
+	_, _ = c.GetDomains()
+	_, _ = c.GetDomains()
+	if n := countDomainCalls(calls); n != 2 {
+		t.Errorf("expected 2 /domains calls with cache disabled, got %d", n)
+	}
+}
+
+func TestStaleDomainListServedOnError(t *testing.T) {
+	var calls []call
+	c := newFakeClient(nil, &calls)
+	clock := time.Now()
+	c.now = func() time.Time { return clock }
+	if _, err := c.GetDomains(); err != nil {
+		t.Fatal(err)
+	}
+
+	fail := true
+	inner := c.http.Transport
+	c.http.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if fail && r.URL.Path == "/domains" {
+			return &http.Response{StatusCode: 500, Status: "500", Body: io.NopCloser(strings.NewReader("boom"))}, nil
+		}
+		return inner.RoundTrip(r)
+	})
+
+	clock = clock.Add(2 * time.Hour)
+	domains, err := c.GetDomains()
+	if err != nil || len(domains) != 1 {
+		t.Fatalf("expected stale list on API error, got %v, %v", domains, err)
+	}
+
+	// With nothing cached the error is returned.
+	c2 := newFakeClient(nil, &calls)
+	c2.http.Transport = c.http.Transport
+	if _, err := c2.GetDomains(); err == nil {
+		t.Error("expected error without a cached list")
 	}
 }

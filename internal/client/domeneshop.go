@@ -5,13 +5,21 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 )
 
 const apiURL string = "https://api.domeneshop.no/v0"
 const version string = "0.0.1"
+
+// DefaultDomainCacheTTL is how long the domain list is reused before it is
+// fetched again. The domain list almost never changes, and Domeneshop
+// invalidates API tokens and blocks IPs that call the API too often.
+const DefaultDomainCacheTTL = time.Hour
 
 // This code was based on the cert-manager-webhook-domeneshop made by Domeneshop
 // and extending it with more functions and support for other recordtypes than TXT
@@ -22,6 +30,14 @@ type Client struct {
 	APISecret string
 	BaseURL   string
 	http      http.Client
+
+	domainCacheTTL time.Duration
+	now            func() time.Time // replaced in tests
+
+	domainsMu      sync.Mutex
+	domains        []Domain
+	domainsFetched time.Time
+	domainsValid   bool
 }
 
 // Domain JSON data structure
@@ -96,17 +112,51 @@ func NewClient(apiToken, apiSecret string) *Client {
 		APISecret: apiSecret,
 		BaseURL:   apiURL,
 		http:      http.Client{},
+
+		domainCacheTTL: DefaultDomainCacheTTL,
+		now:            time.Now,
 	}
 
 	return &client
 }
 
-// GetDomainByName fetches the domain list and returns the Domain object
+// SetDomainCacheTTL sets how long the domain list is cached. 0 disables the
+// cache, so every lookup calls the API; avoid that outside of tests.
+func (c *Client) SetDomainCacheTTL(ttl time.Duration) {
+	c.domainsMu.Lock()
+	defer c.domainsMu.Unlock()
+	c.domainCacheTTL = ttl
+}
+
+// allDomains returns the account's domains, from the cache while it is fresh.
+// If refreshing fails and an older list exists, the older list is returned so
+// a short API outage does not stop every sync.
+func (c *Client) allDomains() ([]Domain, error) {
+	c.domainsMu.Lock()
+	defer c.domainsMu.Unlock()
+
+	if c.domainsValid && c.domainCacheTTL > 0 && c.now().Sub(c.domainsFetched) < c.domainCacheTTL {
+		return c.domains, nil
+	}
+
+	var domains []Domain
+	if err := c.request("GET", "domains", nil, &domains); err != nil {
+		if c.domainsValid {
+			slog.Warn("failed to refresh domain list, using cached list", "age", c.now().Sub(c.domainsFetched).String(), "error", err)
+			return c.domains, nil
+		}
+		return nil, err
+	}
+	c.domains = domains
+	c.domainsFetched = c.now()
+	c.domainsValid = true
+	return domains, nil
+}
+
+// GetDomainByName looks up the domain list (cached, see SetDomainCacheTTL) and returns the Domain object
 // for the matching domain.
 func (c *Client) GetDomainByName(domain string) (*Domain, error) {
-	var domains []Domain
-
-	err := c.request("GET", "domains", nil, &domains)
+	domains, err := c.allDomains()
 	if err != nil {
 		return nil, err
 	}
@@ -159,13 +209,11 @@ func sameHostname(a, b string) bool {
 	return strings.EqualFold(strings.TrimSuffix(a, "."), strings.TrimSuffix(b, "."))
 }
 
-// GetDomains fetches the domain list and returns the Domain object
-// for the matching domain.
+// GetDomains returns the domains with DNS service (cached, see SetDomainCacheTTL).
 func (c *Client) GetDomains() ([]Domain, error) {
-	var domains []Domain
 	domains_list := make([]Domain, 0)
 
-	err := c.request("GET", "domains", nil, &domains)
+	domains, err := c.allDomains()
 	if err != nil {
 		return nil, err
 	}

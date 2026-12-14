@@ -8,6 +8,7 @@ import (
 	"io"
 	"strconv"
 	"strings"
+	"time"
 
 	domeneshop "github.com/vidarno/external-dns-domeneshop-webhook/internal/client"
 	"github.com/vidarno/external-dns-domeneshop-webhook/internal/logging"
@@ -25,6 +26,11 @@ type Provider struct {
 // without changing anything at Domeneshop. Reading records still works.
 func (p *Provider) SetDryRun(dryRun bool) {
 	p.dryRun = dryRun
+}
+
+// SetDomainCacheTTL sets how long the Domeneshop domain list is cached.
+func (p *Provider) SetDomainCacheTTL(ttl time.Duration) {
+	p.domeneshopClient.SetDomainCacheTTL(ttl)
 }
 
 // createRecord creates one record target, or only logs it in dry-run mode.
