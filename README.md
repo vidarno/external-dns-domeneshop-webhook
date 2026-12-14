@@ -59,6 +59,12 @@ The webhook logs structured lines to stderr. Two environment variables on the we
 
 Every request from external-dns gets a `request_id` (an incoming `X-Request-Id` header is reused), and all lines logged while handling it carry `request_id`, `method` and `path`, so one sync can be followed end to end. At `info` you see one line per request plus one per record created, updated or deleted. `debug` adds adjusted TTLs and unchanged records. The health endpoint on port 8080 is not logged. An invalid value makes the webhook exit at startup. API credentials are never logged.
 
+# API usage and domain cache
+
+Domeneshop invalidates API tokens and blocks IPs that call its API too often. The webhook therefore caches the list of your domains and reuses it for `DOMAIN_CACHE_TTL` (default `3600`, i.e. one hour) instead of fetching it for every lookup. Set it as whole seconds (`600`) or a duration (`30m`). `0` turns the cache off and is not recommended: the domain list is then fetched many times per sync. If the list cannot be refreshed, the last known list is used and a warning is logged.
+
+The consequence is that a domain you add to the Domeneshop account is not seen by the webhook until the cache expires or the webhook restarts. Records themselves are always read live on each sync.
+
 # Dry run
 
 Set `DRY_RUN=true` on the webhook container to make it log every record it would create, update or delete (`dry run: would create record ...`) without changing anything at Domeneshop. Reading records still works. This is separate from external-dns's own `--dry-run` flag: use the webhook setting to see exactly which Domeneshop changes a sync would make while external-dns runs normally. external-dns will keep asking for the same changes on every sync until you turn dry run off. Accepts `true` or `false`; anything else makes the webhook exit at startup. The webhook logs a warning at startup when dry run is on.

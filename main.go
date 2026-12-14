@@ -1,11 +1,15 @@
 package main
 
 import (
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
+	"time"
 
+	domeneshop "github.com/vidarno/external-dns-domeneshop-webhook/internal/client"
 	"github.com/vidarno/external-dns-domeneshop-webhook/internal/logging"
 	domeneshopProvider "github.com/vidarno/external-dns-domeneshop-webhook/internal/provider"
 	webhookpkg "github.com/vidarno/external-dns-domeneshop-webhook/pkg/webhook"
@@ -32,7 +36,19 @@ func main() {
 			os.Exit(1)
 		}
 	}
+	// DOMAIN_CACHE_TTL: how long the Domeneshop domain list is cached, in seconds or as a
+	// duration such as "30m". Default 3600 (1h). 0 disables the cache, which makes the
+	// webhook call the API far more often and can get your API token blocked.
+	domainCacheTTL, err := parseCacheTTL(os.Getenv("DOMAIN_CACHE_TTL"), domeneshop.DefaultDomainCacheTTL)
+	if err != nil {
+		slog.Error("invalid DOMAIN_CACHE_TTL", "error", err)
+		os.Exit(1)
+	}
+	if domainCacheTTL == 0 {
+		slog.Warn("DOMAIN_CACHE_TTL is 0, the domain list is fetched on every lookup; this can get the API token blocked")
+	}
 	provider := domeneshopProvider.NewProvider(apiToken, apiSecret)
+	provider.SetDomainCacheTTL(domainCacheTTL)
 	provider.SetDryRun(dryRun)
 	if dryRun {
 		slog.Warn("dry run mode: record changes are only logged, never applied")
@@ -70,4 +86,25 @@ func main() {
 	err = http.ListenAndServe(":8080", healthMux)
 	slog.Error("health check server stopped", "error", err)
 	os.Exit(1)
+}
+
+// parseCacheTTL reads a cache TTL given as whole seconds ("3600") or a Go
+// duration ("1h"). An empty value gives def.
+func parseCacheTTL(v string, def time.Duration) (time.Duration, error) {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return def, nil
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil {
+		secs, serr := strconv.Atoi(v)
+		if serr != nil {
+			return 0, fmt.Errorf("%q is neither whole seconds nor a duration like 30m", v)
+		}
+		d = time.Duration(secs) * time.Second
+	}
+	if d < 0 {
+		return 0, fmt.Errorf("%q is negative", v)
+	}
+	return d, nil
 }
