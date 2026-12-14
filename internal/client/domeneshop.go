@@ -43,12 +43,27 @@ type Domain struct {
 
 // DNSRecord JSON data structure
 type DNSRecord struct {
-	Data     string `json:"data"`
+	Data string `json:"data"`
+	Host string `json:"host"`
+	ID   int    `json:"id"`
+	TTL  int    `json:"ttl"`
+	Type string `json:"type"`
+	// Priority is only used by MX records. It is omitted when 0 here; MX records
+	// are written with mxPayload, which always includes it (0 is a valid priority).
+	Priority int `json:"priority,omitempty"`
+}
+
+// mxPayload is the request body for creating or updating an MX record.
+type mxPayload struct {
 	Host     string `json:"host"`
-	ID       int    `json:"id"`
 	TTL      int    `json:"ttl"`
 	Type     string `json:"type"`
-	Priority string `json:"priority"`
+	Data     string `json:"data"`
+	Priority int    `json:"priority"`
+}
+
+func newMXPayload(r DNSRecord) mxPayload {
+	return mxPayload{Host: r.Host, TTL: r.TTL, Type: "MX", Data: r.Data, Priority: r.Priority}
 }
 
 // NewClient returns an instance of the Domeneshop API wrapper
@@ -86,8 +101,10 @@ func (c *Client) GetDomainByName(domain string) (*Domain, error) {
 	return nil, fmt.Errorf("failed to find matching domain name: %s", domain)
 }
 
-// getDNSRecordByHostDataType finds the first matching DNS record with the provided host, data and type
-func (c *Client) getDNSRecordByHostDataType(domain Domain, host string, data string, recordTtype string) (*DNSRecord, error) {
+// getDNSRecordByHostDataType finds the first matching DNS record with the provided host, data and type.
+// For MX records the priority must match as well, since a host can have several MX records
+// with the same data and different priorities.
+func (c *Client) getDNSRecordByHostDataType(domain Domain, want DNSRecord) (*DNSRecord, error) {
 	var records []DNSRecord
 
 	err := c.request("GET", fmt.Sprintf("domains/%d/dns", domain.ID), nil, &records)
@@ -96,12 +113,13 @@ func (c *Client) getDNSRecordByHostDataType(domain Domain, host string, data str
 	}
 
 	for _, r := range records {
-		if r.Host == host && r.Data == data && r.Type == recordTtype {
+		if r.Host == want.Host && r.Data == want.Data && r.Type == want.Type &&
+			(want.Type != "MX" || r.Priority == want.Priority) {
 			return &r, nil
 		}
 	}
 
-	return nil, fmt.Errorf("failed to find record with host %s for domain %s", host, domain.Name)
+	return nil, fmt.Errorf("failed to find record with host %s for domain %s", want.Host, domain.Name)
 
 }
 
@@ -169,20 +187,14 @@ func (c *Client) DeleteRecord(domainZone string, dnsRecord DNSRecord) error {
 		return fmt.Errorf("failed to find domain with name %s", domainZone)
 	}
 
-	host := dnsRecord.Host
-	data := dnsRecord.Data
-	recordType := dnsRecord.Type
 	var record *DNSRecord
 
-	switch recordType {
-	case "A", "AAAA", "CNAME", "TXT":
-		record, err = c.getDNSRecordByHostDataType(*domain, host, data, recordType)
+	switch dnsRecord.Type {
+	case "A", "AAAA", "CNAME", "TXT", "MX":
+		record, err = c.getDNSRecordByHostDataType(*domain, dnsRecord)
 		if err != nil {
-			return fmt.Errorf("failed to find record with data %s", data)
+			return fmt.Errorf("failed to find record with data %s", dnsRecord.Data)
 		}
-	case "MX":
-		// TODO: We can handle this
-		return fmt.Errorf("we currently don't support MX-records")
 	default:
 		// We can't handle other types at the moment
 		return fmt.Errorf("unsupported recordType")
@@ -203,8 +215,8 @@ func (c *Client) UpdateRecord(domainZone string, oldDnsRecord, newDnsRecord DNSR
 	recordType := oldDnsRecord.Type
 
 	switch recordType {
-	case "A", "AAAA", "CNAME", "TXT":
-		record, err := c.getDNSRecordByHostDataType(*domain, oldDnsRecord.Host, oldDnsRecord.Data, recordType)
+	case "A", "AAAA", "CNAME", "TXT", "MX":
+		record, err := c.getDNSRecordByHostDataType(*domain, oldDnsRecord)
 		if err != nil {
 			// failed to find record with data oldDnsRecord.Data
 			return false
@@ -215,9 +227,6 @@ func (c *Client) UpdateRecord(domainZone string, oldDnsRecord, newDnsRecord DNSR
 			return false
 		}
 
-	case "MX":
-		// TODO: We can handle this in the future, but not yet
-		return false
 	default:
 		// We can't handle other types at the moment
 		return false
@@ -281,13 +290,7 @@ func (c *Client) createSimpleRecord(domain *Domain, record DNSRecord) error {
 
 func (c *Client) createMXRecord(domain *Domain, record DNSRecord) error {
 
-	jsonRecord, err := json.Marshal(DNSRecord{
-		Data:     record.Data,
-		Host:     record.Host,
-		TTL:      record.TTL,
-		Type:     "TXT",
-		Priority: record.Priority,
-	})
+	jsonRecord, err := json.Marshal(newMXPayload(record))
 
 	if err != nil {
 		return err
@@ -298,12 +301,16 @@ func (c *Client) createMXRecord(domain *Domain, record DNSRecord) error {
 
 func (c *Client) updateSimpleRecord(domain *Domain, oldRecord *DNSRecord, newRecord DNSRecord) error {
 
-	jsonRecord, err := json.Marshal(DNSRecord{
+	var payload interface{} = DNSRecord{
 		Data: newRecord.Data,
 		Host: newRecord.Host,
 		TTL:  newRecord.TTL,
 		Type: newRecord.Type,
-	})
+	}
+	if newRecord.Type == "MX" {
+		payload = newMXPayload(newRecord)
+	}
+	jsonRecord, err := json.Marshal(payload)
 
 	if err != nil {
 		return err

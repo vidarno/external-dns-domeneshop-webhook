@@ -125,6 +125,42 @@ func TestAdjustEndpointsTTL(t *testing.T) {
 	}
 }
 
+func TestParseMXTarget(t *testing.T) {
+	tests := []struct {
+		in       string
+		priority int
+		host     string
+		wantErr  bool
+	}{
+		{"10 mx.example.com", 10, "mx.example.com", false},
+		{"10 mx.example.com.", 10, "mx.example.com", false},
+		{"0   mx.example.com", 0, "mx.example.com", false},
+		{"mx.example.com", 0, "", true},
+		{"abc mx.example.com", 0, "", true},
+		{"-1 mx.example.com", 0, "", true},
+		{"70000 mx.example.com", 0, "", true},
+		{"10 mx.example.com extra", 0, "", true},
+		{"", 0, "", true},
+	}
+	for _, tt := range tests {
+		p, h, err := parseMXTarget(tt.in)
+		if (err != nil) != tt.wantErr || p != tt.priority || h != tt.host {
+			t.Errorf("%q: got (%d, %q, %v)", tt.in, p, h, err)
+		}
+	}
+}
+
+func TestEndpointToDnsRecordMX(t *testing.T) {
+	ep := endpoint.NewEndpointWithTTL("example.com", "MX", 0, "10 mx1.example.com.", "20 mx2.example.com.")
+	r := endpointToDnsRecord("example.com", ep, "20 mx2.example.com.")
+	if r.Type != "MX" || r.Host != "@" || r.Data != "mx2.example.com" || r.Priority != 20 || r.TTL != 3600 {
+		t.Errorf("unexpected record %+v", r)
+	}
+	if got := recordTarget(r); got != "20 mx2.example.com" {
+		t.Errorf("unexpected target %q", got)
+	}
+}
+
 func newTestProvider(t *testing.T, records map[int][]domeneshop.DNSRecord, failRecords bool) *Provider {
 	t.Helper()
 	mux := http.NewServeMux()

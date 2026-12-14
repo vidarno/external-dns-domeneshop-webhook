@@ -20,7 +20,8 @@ Upgrading from external-dns v0.21 or older? Read [Upgrading to external-dns v0.2
 |---|---|
 | Create, update and delete records | Yes |
 | Record types A, AAAA, CNAME, TXT | Yes (live-tested with A and TXT) |
-| MX, SRV, CAA and other types | No (existing records are read, but not managed) |
+| MX | Yes (targets are `"<priority> <host>"`, e.g. `10 mx.example.com`; several MX targets per name work; not live-tested) |
+| SRV, CAA and other types | No (existing records are read, but not managed) |
 | Several targets per name | Yes |
 | Apex (root) records | Yes |
 | Several domains on one Domeneshop account | Yes (the longest matching domain is used) |

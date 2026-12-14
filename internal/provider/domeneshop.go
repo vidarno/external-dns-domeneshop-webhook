@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 
 	domeneshop "github.com/vidarno/external-dns-domeneshop-webhook/internal/client"
@@ -185,10 +186,10 @@ func (p *Provider) Records() ([]*endpoint.Endpoint, error) {
 			fqdn := hostToFQDN(record.Host, domain.Name)
 			key := fqdn + "|" + record.Type
 			if ep, ok := grouped[key]; ok {
-				ep.Targets = append(ep.Targets, record.Data)
+				ep.Targets = append(ep.Targets, recordTarget(record))
 				continue
 			}
-			ep := endpoint.NewEndpointWithTTL(fqdn, record.Type, endpoint.TTL(record.TTL), record.Data)
+			ep := endpoint.NewEndpointWithTTL(fqdn, record.Type, endpoint.TTL(record.TTL), recordTarget(record))
 			grouped[key] = ep
 			endpoints = append(endpoints, ep)
 		}
@@ -274,11 +275,45 @@ func endpointToDnsRecord(domainZone string, record *endpoint.Endpoint, target st
 		Type: record.RecordType,
 	}
 	if record.RecordType == "MX" {
-		// TODO: Do we split the target-string into priority and target?
+		// external-dns formats MX targets as "<priority> <host>"
+		if priority, mxHost, err := parseMXTarget(target); err == nil {
+			domain.Priority = priority
+			domain.Data = mxHost
+		} else {
+			fmt.Printf("invalid MX target %q for %s: %v\n", target, record.DNSName, err)
+		}
 	}
 
 	return domain
 
+}
+
+// recordTarget returns the external-dns target for a Domeneshop record.
+// MX targets are "<priority> <host>"; everything else is the record data.
+func recordTarget(r domeneshop.DNSRecord) string {
+	if r.Type == "MX" {
+		return fmt.Sprintf("%d %s", r.Priority, r.Data)
+	}
+	return r.Data
+}
+
+// parseMXTarget splits an external-dns MX target ("10 mx.example.com") into
+// priority and host. A trailing dot on the host is removed, as Domeneshop stores
+// hostnames without it.
+func parseMXTarget(target string) (int, string, error) {
+	fields := strings.Fields(target)
+	if len(fields) != 2 {
+		return 0, "", fmt.Errorf("expected \"<priority> <host>\"")
+	}
+	priority, err := strconv.ParseUint(fields[0], 10, 16)
+	if err != nil || priority > 32767 {
+		return 0, "", fmt.Errorf("invalid priority %q", fields[0])
+	}
+	host := strings.TrimSuffix(fields[1], ".")
+	if host == "" {
+		return 0, "", fmt.Errorf("empty host")
+	}
+	return int(priority), host, nil
 }
 
 func isSameEndpoint(a *endpoint.Endpoint, b *endpoint.Endpoint) bool {
