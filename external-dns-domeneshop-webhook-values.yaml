@@ -29,7 +29,7 @@ provider:
   webhook:
     image:
       repository: ghcr.io/vidarno/external-dns-domeneshop-webhook
-      tag: latest   # pin to a released version, e.g. 0.2.0
+      tag: 0.2.1
     env:
       # LOG_LEVEL is not read by the webhook at the moment.
       - name: TOKEN
