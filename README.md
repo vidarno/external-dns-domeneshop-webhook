@@ -58,6 +58,10 @@ The webhook logs structured lines to stderr. Two environment variables on the we
 
 Every request from external-dns gets a `request_id` (an incoming `X-Request-Id` header is reused), and all lines logged while handling it carry `request_id`, `method` and `path`, so one sync can be followed end to end. At `info` you see one line per request plus one per record created, updated or deleted. `debug` adds adjusted TTLs and unchanged records. The health endpoint on port 8080 is not logged. An invalid value makes the webhook exit at startup. API credentials are never logged.
 
+# Dry run
+
+Set `DRY_RUN=true` on the webhook container to make it log every record it would create, update or delete (`dry run: would create record ...`) without changing anything at Domeneshop. Reading records still works. This is separate from external-dns's own `--dry-run` flag: use the webhook setting to see exactly which Domeneshop changes a sync would make while external-dns runs normally. external-dns will keep asking for the same changes on every sync until you turn dry run off. Accepts `true` or `false`; anything else makes the webhook exit at startup. The webhook logs a warning at startup when dry run is on.
+
 # Upgrading to external-dns v0.24
 
 This version is tested with external-dns v0.24.0. Upgrading from v0.21 or older crosses breaking changes in external-dns itself (v0.22 and v0.23 release notes):

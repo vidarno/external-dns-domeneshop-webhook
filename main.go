@@ -4,8 +4,10 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"strconv"
 
 	"github.com/vidarno/external-dns-domeneshop-webhook/internal/logging"
+	domeneshopProvider "github.com/vidarno/external-dns-domeneshop-webhook/internal/provider"
 	webhookpkg "github.com/vidarno/external-dns-domeneshop-webhook/pkg/webhook"
 )
 
@@ -21,7 +23,22 @@ func main() {
 	apiToken := os.Getenv("TOKEN")
 	apiSecret := os.Getenv("SECRET")
 
-	webhook := webhookpkg.New(apiToken, apiSecret)
+	// DRY_RUN=true: log the changes external-dns asks for, but change nothing at Domeneshop.
+	dryRun := false
+	if v := os.Getenv("DRY_RUN"); v != "" {
+		dryRun, err = strconv.ParseBool(v)
+		if err != nil {
+			slog.Error("invalid DRY_RUN, use true or false", "value", v)
+			os.Exit(1)
+		}
+	}
+	provider := domeneshopProvider.NewProvider(apiToken, apiSecret)
+	provider.SetDryRun(dryRun)
+	if dryRun {
+		slog.Warn("dry run mode: record changes are only logged, never applied")
+	}
+
+	webhook := webhookpkg.NewWithProvider(provider)
 
 	// Main server for the webhook
 	mainMux := http.NewServeMux()
