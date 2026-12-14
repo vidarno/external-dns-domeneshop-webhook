@@ -12,7 +12,7 @@
 #   dev/kind-test.sh all      up, create, check, update, check, delete, check
 #
 # Credentials come from dev/secret.env (gitignored, see dev/secret.env.example).
-# Only records named ed-kind-test.$DOMAIN are touched; use a domain you can afford to test on.
+# Only records named $HOST_LABEL.$DOMAIN (default ed-kind-test) are touched; use a domain you can afford to test on.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -20,7 +20,11 @@ cd "$(dirname "$0")/.."
 CLUSTER="${CLUSTER:-edw-test}"
 CHART_VERSION="${CHART_VERSION:-1.24.0}"   # appVersion 0.24.0
 NS=external-dns
-HOST_LABEL=ed-kind-test
+# Record name and targets under test. Defaults give an A record; for a CNAME use hostname targets:
+#   HOST_LABEL=ed-cname-live-test TARGET=a.example.org TARGET2=b.example.org dev/kind-test.sh all
+HOST_LABEL="${HOST_LABEL:-ed-kind-test}"
+TARGET="${TARGET:-192.0.2.10}"     # TEST-NET-1, never routable
+TARGET2="${TARGET2:-192.0.2.11}"
 SECRET_FILE=dev/secret.env
 
 # --- container runtime -------------------------------------------------------------------------
@@ -101,7 +105,7 @@ metadata:
   namespace: default
   annotations:
     external-dns.kubernetes.io/hostname: $HOST_LABEL.$DOMAIN
-    external-dns.kubernetes.io/target: 192.0.2.10   # TEST-NET-1, never routable
+    external-dns.kubernetes.io/target: $TARGET
     external-dns.kubernetes.io/ttl: "300"
 spec:
   ports:
@@ -122,12 +126,12 @@ cmd_check() {
     | jq -r --arg h "$HOST_LABEL" '.[]|select(.host|test($h))|[.id,.type,.host,.data,.ttl]|@tsv'
 }
 
-# Change target and TTL; external-dns should update the existing A record (new data, TTL 600).
+# Change target and TTL; external-dns should update the existing record (new data, TTL 600).
 cmd_update() {
   kc annotate service "$HOST_LABEL" -n default --overwrite \
-    external-dns.kubernetes.io/target=192.0.2.11 \
+    external-dns.kubernetes.io/target=$TARGET2 \
     external-dns.kubernetes.io/ttl=600
-  echo ">> updated Service (target 192.0.2.11, ttl 600). After ~30-60s, dev/kind-test.sh check should show it"
+  echo ">> updated Service (target $TARGET2, ttl 600). After ~30-60s, dev/kind-test.sh check should show it"
 }
 
 cmd_delete() {

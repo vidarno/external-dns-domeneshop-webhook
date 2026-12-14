@@ -258,10 +258,10 @@ func (p *Provider) Records(ctx context.Context) ([]*endpoint.Endpoint, error) {
 			fqdn := hostToFQDN(record.Host, domain.Name)
 			key := fqdn + "|" + record.Type
 			if ep, ok := grouped[key]; ok {
-				ep.Targets = append(ep.Targets, recordTarget(record))
+				ep.Targets = append(ep.Targets, recordTarget(record, domain.Name))
 				continue
 			}
-			ep := endpoint.NewEndpointWithTTL(fqdn, record.Type, endpoint.TTL(record.TTL), recordTarget(record))
+			ep := endpoint.NewEndpointWithTTL(fqdn, record.Type, endpoint.TTL(record.TTL), recordTarget(record, domain.Name))
 			grouped[key] = ep
 			endpoints = append(endpoints, ep)
 		}
@@ -363,10 +363,15 @@ func endpointToDnsRecord(ctx context.Context, domainZone string, record *endpoin
 
 // recordTarget returns the external-dns target for a Domeneshop record.
 // MX targets are "<priority> <host>"; everything else is the record data.
-func recordTarget(r domeneshop.DNSRecord) string {
-	if r.Type == "MX" {
-		// Domeneshop returns MX hosts with a trailing dot; external-dns uses none
-		return endpoint.NormalizeMXTarget(fmt.Sprintf("%d %s", r.Priority, r.Data))
+// CNAME and MX hostnames are expanded to FQDNs without trailing dot: Domeneshop
+// returns absolute ones with a dot and relative ones (created in the console) as
+// written, e.g. "mail" for mail.<zone>.
+func recordTarget(r domeneshop.DNSRecord, zone string) string {
+	switch r.Type {
+	case "MX":
+		return fmt.Sprintf("%d %s", r.Priority, domeneshop.ExpandHostname(r.Data, zone))
+	case "CNAME":
+		return domeneshop.ExpandHostname(r.Data, zone)
 	}
 	return r.Data
 }
