@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"strings"
 
 	domeneshop "github.com/vidarno/external-dns-domeneshop-webhook/internal/client"
+	"github.com/vidarno/external-dns-domeneshop-webhook/internal/logging"
 
 	"sigs.k8s.io/external-dns/endpoint"
 	"sigs.k8s.io/external-dns/plan"
@@ -31,9 +33,11 @@ func NewProviderWithClient(client *domeneshop.Client) *Provider {
 	return &Provider{domeneshopClient: client}
 }
 
-func (p *Provider) AdjustEndpoints(body io.ReadCloser) ([]byte, error) {
+func (p *Provider) AdjustEndpoints(ctx context.Context, body io.ReadCloser) ([]byte, error) {
+	log := logging.FromContext(ctx)
 	var pve []*endpoint.Endpoint
 	if err := json.NewDecoder(body).Decode(&pve); err != nil {
+		log.Warn("failed to decode endpoints", "error", err)
 		return nil, errors.New("empty name")
 	}
 
@@ -41,29 +45,34 @@ func (p *Provider) AdjustEndpoints(body io.ReadCloser) ([]byte, error) {
 	// it matches what Domeneshop stores and returns, otherwise external-dns sees a
 	// TTL difference on every sync and keeps trying to update the record.
 	for _, ep := range pve {
-		ep.RecordTTL = normalizeTTL(ep.RecordTTL)
+		if adjusted := normalizeTTL(ep.RecordTTL); adjusted != ep.RecordTTL {
+			log.Debug("raised TTL to the Domeneshop minimum", "name", ep.DNSName, "type", ep.RecordType, "from", ep.RecordTTL, "to", adjusted)
+			ep.RecordTTL = adjusted
+		}
 	}
+	log.Debug("adjusted endpoints", "count", len(pve))
 
 	out, _ := json.Marshal(&pve)
 	return out, nil
 
 }
-func (p *Provider) ApplyChanges(body io.ReadCloser) (error string) {
+func (p *Provider) ApplyChanges(ctx context.Context, body io.ReadCloser) (error string) {
+	log := logging.FromContext(ctx)
 	var changes plan.Changes
 	if err := json.NewDecoder(body).Decode(&changes); err != nil {
+		log.Warn("failed to decode changes", "error", err)
 		return "StatusBadRequest"
 	}
-	fmt.Printf("requesting apply changes, create: %d , updateOld: %d, updateNew: %d, delete: %d",
-		len(changes.Create), len(changes.UpdateOld), len(changes.UpdateNew), len(changes.Delete))
+	log.Info("applying changes",
+		"create", len(changes.Create), "update_old", len(changes.UpdateOld), "update_new", len(changes.UpdateNew), "delete", len(changes.Delete))
 
 	// TODO: Support dry-run
-	// Log total requested and total processed to debug failures more easily
 
 	for _, record := range changes.Create {
 		// Is the domain valid ?
-		domainZone, ok := getDomainZone(p.domeneshopClient, record.DNSName)
+		domainZone, ok := getDomainZone(ctx, p.domeneshopClient, record.DNSName)
 		if !ok {
-			fmt.Printf("Could not find appropriate domain, skip this record")
+			log.Warn("no matching Domeneshop domain, skipping create", "name", record.DNSName, "type", record.RecordType)
 			continue
 		}
 
@@ -71,13 +80,15 @@ func (p *Provider) ApplyChanges(body io.ReadCloser) (error string) {
 		for _, target := range record.Targets {
 
 			// Convert to Domeneshop Domain-struct
-			dnsRecord := endpointToDnsRecord(domainZone, record, target)
+			dnsRecord := endpointToDnsRecord(ctx, domainZone, record, target)
 
 			// Call appropriate Domeneshop-function
 			ok := p.domeneshopClient.CreateRecord(domainZone, dnsRecord)
 			if !ok {
+				log.Error("failed to create record", "name", record.DNSName, "type", record.RecordType, "target", target, "domain", domainZone)
 				return "StatusInternalServerError"
 			}
+			log.Info("created record", "name", record.DNSName, "type", record.RecordType, "target", target, "ttl", dnsRecord.TTL)
 
 		}
 
@@ -92,9 +103,9 @@ func (p *Provider) ApplyChanges(body io.ReadCloser) (error string) {
 		}
 
 		// Is the domain valid ?
-		domainZone, ok := getDomainZone(p.domeneshopClient, record.DNSName)
+		domainZone, ok := getDomainZone(ctx, p.domeneshopClient, record.DNSName)
 		if !ok {
-			fmt.Printf("Could not find appropriate domain, skip this record")
+			log.Warn("no matching Domeneshop domain, skipping update", "name", record.DNSName, "type", record.RecordType)
 			continue
 		}
 
@@ -111,34 +122,41 @@ func (p *Provider) ApplyChanges(body io.ReadCloser) (error string) {
 			if newTargets[t] {
 				continue
 			}
-			if err := p.domeneshopClient.DeleteRecord(domainZone, endpointToDnsRecord(domainZone, oldRecord, t)); err != nil {
+			if err := p.domeneshopClient.DeleteRecord(domainZone, endpointToDnsRecord(ctx, domainZone, oldRecord, t)); err != nil {
+				log.Error("failed to delete record", "name", record.DNSName, "type", record.RecordType, "target", t, "error", err)
 				return "StatusInternalServerError"
 			}
+			log.Info("deleted record", "name", record.DNSName, "type", record.RecordType, "target", t)
 		}
 		for _, t := range record.Targets {
-			newR := endpointToDnsRecord(domainZone, record, t)
+			newR := endpointToDnsRecord(ctx, domainZone, record, t)
 			if !oldTargets[t] {
 				if !p.domeneshopClient.CreateRecord(domainZone, newR) {
+					log.Error("failed to create record", "name", record.DNSName, "type", record.RecordType, "target", t, "domain", domainZone)
 					return "StatusInternalServerError"
 				}
+				log.Info("created record", "name", record.DNSName, "type", record.RecordType, "target", t, "ttl", newR.TTL)
 				continue
 			}
-			oldR := endpointToDnsRecord(domainZone, oldRecord, t)
+			oldR := endpointToDnsRecord(ctx, domainZone, oldRecord, t)
 			if oldR == newR {
+				log.Debug("record unchanged", "name", record.DNSName, "type", record.RecordType, "target", t)
 				continue
 			}
 			if !p.domeneshopClient.UpdateRecord(domainZone, oldR, newR) {
+				log.Error("failed to update record", "name", record.DNSName, "type", record.RecordType, "target", t, "domain", domainZone)
 				return "StatusInternalServerError"
 			}
+			log.Info("updated record", "name", record.DNSName, "type", record.RecordType, "target", t, "ttl", newR.TTL)
 		}
 
 	}
 
 	for _, record := range changes.Delete {
 		// Is the domain valid ?
-		domainZone, ok := getDomainZone(p.domeneshopClient, record.DNSName)
+		domainZone, ok := getDomainZone(ctx, p.domeneshopClient, record.DNSName)
 		if !ok {
-			fmt.Printf("Could not find appropriate domain, skip this record")
+			log.Warn("no matching Domeneshop domain, skipping delete", "name", record.DNSName, "type", record.RecordType)
 			continue
 		}
 
@@ -146,31 +164,36 @@ func (p *Provider) ApplyChanges(body io.ReadCloser) (error string) {
 		for _, target := range record.Targets {
 
 			// Convert to Domeneshop Domain-struct
-			dnsRecord := endpointToDnsRecord(domainZone, record, target)
+			dnsRecord := endpointToDnsRecord(ctx, domainZone, record, target)
 
 			// Call appropriate Domeneshop-function
 			err := p.domeneshopClient.DeleteRecord(domainZone, dnsRecord)
 			if err != nil {
+				log.Error("failed to delete record", "name", record.DNSName, "type", record.RecordType, "target", target, "error", err)
 				return "StatusInternalServerError"
 			}
+			log.Info("deleted record", "name", record.DNSName, "type", record.RecordType, "target", target)
 
 		}
 
 	}
 
+	log.Debug("changes applied")
 	return "StatusNoContent"
 
 }
 
 // Records returns all records in all DNS-enabled domains on the account.
 // Records sharing name and type are grouped into a single endpoint with multiple targets.
-func (p *Provider) Records() ([]*endpoint.Endpoint, error) {
+func (p *Provider) Records(ctx context.Context) ([]*endpoint.Endpoint, error) {
+	log := logging.FromContext(ctx)
 
 	endpoints := make([]*endpoint.Endpoint, 0)
 
 	// Get all domains
 	domains, err := p.domeneshopClient.GetDomains()
 	if err != nil {
+		log.Error("failed to get domains", "error", err)
 		return nil, fmt.Errorf("failed to get domains: %w", err)
 	}
 
@@ -178,6 +201,7 @@ func (p *Provider) Records() ([]*endpoint.Endpoint, error) {
 	for _, domain := range domains {
 		records, err := p.domeneshopClient.GetRecords(domain.ID)
 		if err != nil {
+			log.Error("failed to get records", "domain", domain.Name, "error", err)
 			return nil, fmt.Errorf("failed to get records for domain %s: %w", domain.Name, err)
 		}
 
@@ -195,6 +219,7 @@ func (p *Provider) Records() ([]*endpoint.Endpoint, error) {
 		}
 
 	}
+	log.Debug("listed records", "domains", len(domains), "endpoints", len(endpoints))
 	// TODO: use SupportedRecordType in provider-package for external-dns to filter records
 
 	return endpoints, nil
@@ -202,10 +227,10 @@ func (p *Provider) Records() ([]*endpoint.Endpoint, error) {
 
 // getDomainZone returns the name of the Domeneshop domain that DNSName belongs to.
 // If several domains match (e.g. example.com and sub.example.com), the longest one wins.
-func getDomainZone(client *domeneshop.Client, DNSName string) (string, bool) {
+func getDomainZone(ctx context.Context, client *domeneshop.Client, DNSName string) (string, bool) {
 	domains, err := client.GetDomains()
 	if err != nil {
-		fmt.Printf("failed to get domains: %v\n", err)
+		logging.FromContext(ctx).Error("failed to get domains", "error", err)
 		return "", false
 	}
 	return findDomainZone(domains, DNSName)
@@ -262,7 +287,7 @@ func normalizeTTL(ttl endpoint.TTL) endpoint.TTL {
 	return ttl
 }
 
-func endpointToDnsRecord(domainZone string, record *endpoint.Endpoint, target string) domeneshop.DNSRecord {
+func endpointToDnsRecord(ctx context.Context, domainZone string, record *endpoint.Endpoint, target string) domeneshop.DNSRecord {
 	host := fqdnToHost(record.DNSName, domainZone)
 	ttl := int(normalizeTTL(record.RecordTTL))
 	if ttl == 0 {
@@ -280,7 +305,7 @@ func endpointToDnsRecord(domainZone string, record *endpoint.Endpoint, target st
 			domain.Priority = domeneshop.Priority(priority)
 			domain.Data = mxHost
 		} else {
-			fmt.Printf("invalid MX target %q for %s: %v\n", target, record.DNSName, err)
+			logging.FromContext(ctx).Warn("invalid MX target", "name", record.DNSName, "target", target, "error", err)
 		}
 	}
 

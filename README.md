@@ -47,6 +47,17 @@ If you want external-dns to also allow deletion of records add --set policy=sync
 helm upgrade external-dns external-dns/external-dns -f external-dns-domeneshop-webhook-values.yaml --set policy=sync
 
 
+# Logging
+
+The webhook logs structured lines to stderr. Two environment variables on the webhook container control it:
+
+| Variable | Values | Default |
+|---|---|---|
+| `LOG_LEVEL` | `debug`, `info`, `warn`, `error` | `info` |
+| `LOG_FORMAT` | `text`, `json` | `text` |
+
+Every request from external-dns gets a `request_id` (an incoming `X-Request-Id` header is reused), and all lines logged while handling it carry `request_id`, `method` and `path`, so one sync can be followed end to end. At `info` you see one line per request plus one per record created, updated or deleted. `debug` adds adjusted TTLs and unchanged records. The health endpoint on port 8080 is not logged. An invalid value makes the webhook exit at startup. API credentials are never logged.
+
 # Upgrading to external-dns v0.24
 
 This version is tested with external-dns v0.24.0. Upgrading from v0.21 or older crosses breaking changes in external-dns itself (v0.22 and v0.23 release notes):
