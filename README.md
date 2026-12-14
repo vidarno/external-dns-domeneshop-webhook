@@ -5,6 +5,30 @@ ExternalDNS is a Kubernetes add-on for automatically managing Domain Name System
 To use ExternalDNS with Domeneshop, you need to create a token and a secret for the account managing your domains. See the Domeneshop API documentation for details - https://api.domeneshop.no/docs/
 
 
+## Compatibility
+
+| Webhook version | external-dns | Helm chart |
+|---|---|---|
+| 0.2.x (current) | v0.24.0 | official chart 1.24.0 |
+| 0.1.x | v0.14.0 | Bitnami |
+
+Upgrading from external-dns v0.21 or older? Read [Upgrading to external-dns v0.24](#upgrading-to-external-dns-v024) first.
+
+## Features
+
+| Feature | Supported |
+|---|---|
+| Create, update and delete records | Yes |
+| Record types A, AAAA, CNAME, TXT | Yes (live-tested with A and TXT) |
+| MX, SRV, CAA and other types | No (existing records are read, but not managed) |
+| Several targets per name | Yes |
+| Apex (root) records | Yes |
+| Several domains on one Domeneshop account | Yes (the longest matching domain is used) |
+| TXT ownership registry | Yes |
+| Limit which domains are managed | Via external-dns `domainFilters` (the webhook itself covers every domain on the account) |
+| TTL | Yes (values below 60 seconds become 3600) |
+| Image platform | linux/amd64 |
+
 # Kubernetes Deployment
 
 kubectl create secret generic external-dns-domeneshop-webhook \
