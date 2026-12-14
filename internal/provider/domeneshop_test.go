@@ -159,6 +159,10 @@ func TestEndpointToDnsRecordMX(t *testing.T) {
 	if got := recordTarget(r); got != "20 mx2.example.com" {
 		t.Errorf("unexpected target %q", got)
 	}
+	r.Data = "mx2.example.com." // as returned by Domeneshop
+	if got := recordTarget(r); got != "20 mx2.example.com" {
+		t.Errorf("unexpected target %q", got)
+	}
 }
 
 func newTestProvider(t *testing.T, records map[int][]domeneshop.DNSRecord, failRecords bool) *Provider {

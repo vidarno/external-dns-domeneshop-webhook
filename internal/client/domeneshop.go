@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 )
 
 const apiURL string = "https://api.domeneshop.no/v0"
@@ -50,7 +51,29 @@ type DNSRecord struct {
 	Type string `json:"type"`
 	// Priority is only used by MX records. It is omitted when 0 here; MX records
 	// are written with mxPayload, which always includes it (0 is a valid priority).
-	Priority int `json:"priority,omitempty"`
+	Priority Priority `json:"priority,omitempty"`
+}
+
+// Priority is an MX priority. The API documents it as an integer, but returns
+// it as a string ("10") for existing records, so decoding accepts both.
+type Priority int
+
+func (p *Priority) UnmarshalJSON(b []byte) error {
+	var n int
+	if err := json.Unmarshal(b, &n); err == nil {
+		*p = Priority(n)
+		return nil
+	}
+	var str string
+	if err := json.Unmarshal(b, &str); err != nil {
+		return fmt.Errorf("invalid priority %s", b)
+	}
+	n, err := strconv.Atoi(str)
+	if err != nil {
+		return fmt.Errorf("invalid priority %q", str)
+	}
+	*p = Priority(n)
+	return nil
 }
 
 // mxPayload is the request body for creating or updating an MX record.
@@ -63,7 +86,7 @@ type mxPayload struct {
 }
 
 func newMXPayload(r DNSRecord) mxPayload {
-	return mxPayload{Host: r.Host, TTL: r.TTL, Type: "MX", Data: r.Data, Priority: r.Priority}
+	return mxPayload{Host: r.Host, TTL: r.TTL, Type: "MX", Data: r.Data, Priority: int(r.Priority)}
 }
 
 // NewClient returns an instance of the Domeneshop API wrapper
@@ -113,14 +136,27 @@ func (c *Client) getDNSRecordByHostDataType(domain Domain, want DNSRecord) (*DNS
 	}
 
 	for _, r := range records {
-		if r.Host == want.Host && r.Data == want.Data && r.Type == want.Type &&
-			(want.Type != "MX" || r.Priority == want.Priority) {
+		if r.Host != want.Host || r.Type != want.Type {
+			continue
+		}
+		if want.Type == "MX" {
+			// Domeneshop stores MX hosts with a trailing dot, external-dns uses none
+			if r.Priority == want.Priority && sameHostname(r.Data, want.Data) {
+				return &r, nil
+			}
+			continue
+		}
+		if r.Data == want.Data {
 			return &r, nil
 		}
 	}
 
 	return nil, fmt.Errorf("failed to find record with host %s for domain %s", want.Host, domain.Name)
 
+}
+
+func sameHostname(a, b string) bool {
+	return strings.EqualFold(strings.TrimSuffix(a, "."), strings.TrimSuffix(b, "."))
 }
 
 // GetDomains fetches the domain list and returns the Domain object

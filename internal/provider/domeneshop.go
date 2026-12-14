@@ -277,7 +277,7 @@ func endpointToDnsRecord(domainZone string, record *endpoint.Endpoint, target st
 	if record.RecordType == "MX" {
 		// external-dns formats MX targets as "<priority> <host>"
 		if priority, mxHost, err := parseMXTarget(target); err == nil {
-			domain.Priority = priority
+			domain.Priority = domeneshop.Priority(priority)
 			domain.Data = mxHost
 		} else {
 			fmt.Printf("invalid MX target %q for %s: %v\n", target, record.DNSName, err)
@@ -292,7 +292,8 @@ func endpointToDnsRecord(domainZone string, record *endpoint.Endpoint, target st
 // MX targets are "<priority> <host>"; everything else is the record data.
 func recordTarget(r domeneshop.DNSRecord) string {
 	if r.Type == "MX" {
-		return fmt.Sprintf("%d %s", r.Priority, r.Data)
+		// Domeneshop returns MX hosts with a trailing dot; external-dns uses none
+		return endpoint.NormalizeMXTarget(fmt.Sprintf("%d %s", r.Priority, r.Data))
 	}
 	return r.Data
 }

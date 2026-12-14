@@ -61,6 +61,20 @@ func TestMXRecordDecodesIntegerPriority(t *testing.T) {
 	}
 }
 
+func TestPriorityDecodesStringAndInteger(t *testing.T) {
+	var recs []DNSRecord
+	in := `[{"id":1,"type":"MX","data":"a","priority":"10"},{"id":2,"type":"MX","data":"b","priority":20},{"id":3,"type":"A","data":"1.2.3.4"}]`
+	if err := json.Unmarshal([]byte(in), &recs); err != nil {
+		t.Fatal(err)
+	}
+	if recs[0].Priority != 10 || recs[1].Priority != 20 || recs[2].Priority != 0 {
+		t.Errorf("unexpected priorities %+v", recs)
+	}
+	if err := json.Unmarshal([]byte(`[{"priority":"x"}]`), &recs); err == nil {
+		t.Error("expected error for non-numeric priority")
+	}
+}
+
 func TestCreateMXRecord(t *testing.T) {
 	var calls []call
 	c := newFakeClient(nil, &calls)
@@ -90,6 +104,15 @@ func TestDeleteMXRecordMatchesPriority(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := lastCall(t, calls); got.method != "DELETE" || got.path != "/domains/1/dns/6" {
+		t.Errorf("unexpected call %+v", got)
+	}
+	// Domeneshop stores MX hosts with a trailing dot, external-dns does not send one
+	calls = nil
+	c = newFakeClient([]DNSRecord{{ID: 7, Host: "@", Type: "MX", Data: "mx.example.com.", Priority: 10}}, &calls)
+	if err := c.DeleteRecord("example.com", DNSRecord{Host: "@", Type: "MX", Data: "mx.example.com", Priority: 10}); err != nil {
+		t.Fatal(err)
+	}
+	if got := lastCall(t, calls); got.path != "/domains/1/dns/7" {
 		t.Errorf("unexpected call %+v", got)
 	}
 	if err := c.DeleteRecord("example.com", DNSRecord{Host: "@", Type: "MX", Data: "mx.example.com", Priority: 30}); err == nil {
