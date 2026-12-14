@@ -9,7 +9,8 @@ To use ExternalDNS with Domeneshop, you need to create a token and a secret for 
 
 | Webhook version | external-dns | Helm chart |
 |---|---|---|
-| 0.2.x (current) | v0.24.0 | official chart 1.24.0 |
+| 0.3.x (current) | v0.24.0 | official chart 1.24.0 |
+| 0.2.x | v0.24.0 | official chart 1.24.0 |
 | 0.1.x | v0.14.0 | Bitnami |
 
 Upgrading from external-dns v0.21 or older? Read [Upgrading to external-dns v0.24](#upgrading-to-external-dns-v024) first.
