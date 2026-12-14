@@ -29,13 +29,13 @@ provider:
   webhook:
     image:
       repository: ghcr.io/vidarno/external-dns-domeneshop-webhook
-      tag: 0.2.1
+      tag: 0.3.0
     env:
-      # Optional, from the release after 0.2.1: LOG_LEVEL (debug, info, warn, error; default info)
-      # and LOG_FORMAT (text or json; default text), e.g.
+      # Optional: LOG_LEVEL (debug, info, warn, error; default info) and
+      # LOG_FORMAT (text or json; default text), e.g.
       #   - name: LOG_LEVEL
       #     value: debug
-      # Also from the next release: DRY_RUN=true logs the record changes instead of applying them.
+      # DRY_RUN=true logs the record changes instead of applying them.
       - name: TOKEN
         valueFrom:
           secretKeyRef:
