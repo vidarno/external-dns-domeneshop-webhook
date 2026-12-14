@@ -36,8 +36,12 @@ func (p *Provider) AdjustEndpoints(body io.ReadCloser) ([]byte, error) {
 		return nil, errors.New("empty name")
 	}
 
-	// If we needed to adjust the endpoints, this would be a great place to do it
-	// since we don't, currently we just return them as-is
+	// Domeneshop does not accept TTLs below minTTL. Adjust the desired TTL here so
+	// it matches what Domeneshop stores and returns, otherwise external-dns sees a
+	// TTL difference on every sync and keeps trying to update the record.
+	for _, ep := range pve {
+		ep.RecordTTL = normalizeTTL(ep.RecordTTL)
+	}
 
 	out, _ := json.Marshal(&pve)
 	return out, nil
@@ -241,14 +245,27 @@ func fqdnToHost(fqdn, domainZone string) string {
 	return strings.TrimSuffix(name, "."+zone)
 }
 
+const (
+	// defaultTTL is the Domeneshop API default, used when no TTL is configured.
+	defaultTTL = 3600
+	// minTTL is the lowest TTL the Domeneshop API accepts.
+	minTTL = 60
+)
+
+// normalizeTTL raises TTLs below minTTL to minTTL. 0 means "not configured" in
+// external-dns and is left alone.
+func normalizeTTL(ttl endpoint.TTL) endpoint.TTL {
+	if ttl > 0 && ttl < minTTL {
+		return minTTL
+	}
+	return ttl
+}
+
 func endpointToDnsRecord(domainZone string, record *endpoint.Endpoint, target string) domeneshop.DNSRecord {
-	var ttl int
 	host := fqdnToHost(record.DNSName, domainZone)
-	if int(record.RecordTTL) < 60 {
-		// Default in Domeneshop API is 3600
-		ttl = 3600
-	} else {
-		ttl = int(record.RecordTTL)
+	ttl := int(normalizeTTL(record.RecordTTL))
+	if ttl == 0 {
+		ttl = defaultTTL
 	}
 	domain := domeneshop.DNSRecord{
 		Host: host,

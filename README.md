@@ -26,7 +26,7 @@ Upgrading from external-dns v0.21 or older? Read [Upgrading to external-dns v0.2
 | Several domains on one Domeneshop account | Yes (the longest matching domain is used) |
 | TXT ownership registry | Yes |
 | Limit which domains are managed | Via external-dns `domainFilters` (the webhook itself covers every domain on the account) |
-| TTL | Yes (values below 60 seconds become 3600) |
+| TTL | Yes (values of 1-59 seconds become 60, the Domeneshop minimum; unset defaults to 3600) |
 | Image platform | linux/amd64 |
 
 # Kubernetes Deployment

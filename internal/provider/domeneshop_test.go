@@ -1,7 +1,9 @@
 package provider
 
 import (
+	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -77,6 +79,49 @@ func TestEndpointToDnsRecord(t *testing.T) {
 	r = endpointToDnsRecord("example.com", ep, "target.example.no")
 	if r.Host != "app" || r.TTL != 300 {
 		t.Errorf("unexpected record %+v", r)
+	}
+}
+
+func TestEndpointToDnsRecordTTL(t *testing.T) {
+	tests := []struct {
+		in   endpoint.TTL
+		want int
+	}{
+		{0, 3600},
+		{1, 60},
+		{30, 60},
+		{59, 60},
+		{60, 60},
+		{300, 300},
+	}
+	for _, tt := range tests {
+		ep := endpoint.NewEndpointWithTTL("example.com", "A", tt.in, "1.2.3.4")
+		if r := endpointToDnsRecord("example.com", ep, "1.2.3.4"); r.TTL != tt.want {
+			t.Errorf("ttl %d: got %d, want %d", tt.in, r.TTL, tt.want)
+		}
+	}
+}
+
+func TestAdjustEndpointsTTL(t *testing.T) {
+	in := []*endpoint.Endpoint{
+		endpoint.NewEndpointWithTTL("a.example.com", "A", 0, "1.2.3.4"),
+		endpoint.NewEndpointWithTTL("b.example.com", "A", 30, "1.2.3.4"),
+		endpoint.NewEndpointWithTTL("c.example.com", "A", 300, "1.2.3.4"),
+	}
+	body, _ := json.Marshal(in)
+	p := NewProvider("token", "secret")
+	out, err := p.AdjustEndpoints(io.NopCloser(bytes.NewReader(body)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []*endpoint.Endpoint
+	if err := json.Unmarshal(out, &got); err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []endpoint.TTL{0, 60, 300} {
+		if got[i].RecordTTL != want {
+			t.Errorf("%s: got %d, want %d", got[i].DNSName, got[i].RecordTTL, want)
+		}
 	}
 }
 
