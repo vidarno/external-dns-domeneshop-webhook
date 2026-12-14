@@ -97,8 +97,8 @@ func TestCreateMXRecord(t *testing.T) {
 func TestDeleteMXRecordMatchesPriority(t *testing.T) {
 	var calls []call
 	c := newFakeClient([]DNSRecord{
-		{ID: 5, Host: "@", Type: "MX", Data: "mx.example.com", Priority: 10},
-		{ID: 6, Host: "@", Type: "MX", Data: "mx.example.com", Priority: 20},
+		{ID: 5, Host: "@", Type: "MX", Data: "mx.example.com.", Priority: 10},
+		{ID: 6, Host: "@", Type: "MX", Data: "mx.example.com.", Priority: 20},
 	}, &calls)
 	err := c.DeleteRecord("example.com", DNSRecord{Host: "@", Type: "MX", Data: "mx.example.com", Priority: 20})
 	if err != nil {
@@ -123,7 +123,7 @@ func TestDeleteMXRecordMatchesPriority(t *testing.T) {
 
 func TestUpdateMXRecord(t *testing.T) {
 	var calls []call
-	c := newFakeClient([]DNSRecord{{ID: 5, Host: "@", Type: "MX", Data: "mx.example.com", Priority: 10}}, &calls)
+	c := newFakeClient([]DNSRecord{{ID: 5, Host: "@", Type: "MX", Data: "mx.example.com.", Priority: 10}}, &calls)
 	ok := c.UpdateRecord("example.com",
 		DNSRecord{Host: "@", Type: "MX", Data: "mx.example.com", Priority: 10},
 		DNSRecord{Host: "@", Type: "MX", Data: "mx.example.com", TTL: 600, Priority: 5})
@@ -237,5 +237,66 @@ func TestStaleDomainListServedOnError(t *testing.T) {
 	c2.http.Transport = c.http.Transport
 	if _, err := c2.GetDomains(); err == nil {
 		t.Error("expected error without a cached list")
+	}
+}
+
+func TestExpandHostname(t *testing.T) {
+	for _, tc := range []struct{ data, want string }{
+		{"x.example.no.", "x.example.no"}, // absolute, as stored by Domeneshop
+		{"mail", "mail.example.com"},      // relative to the zone
+		{"a.b", "a.b.example.com"},        // relative, several labels
+		{"@", "example.com"},              // the zone itself
+		{"mail.example.com.", "mail.example.com"},
+		{"", ""},
+	} {
+		if got := ExpandHostname(tc.data, "example.com"); got != tc.want {
+			t.Errorf("ExpandHostname(%q) = %q, want %q", tc.data, got, tc.want)
+		}
+	}
+}
+
+func TestCNAMEMatchIgnoresTrailingDot(t *testing.T) {
+	stored := []DNSRecord{
+		{ID: 8, Host: "www", Type: "CNAME", Data: "x.example.no.", TTL: 300},
+		{ID: 9, Host: "rel", Type: "CNAME", Data: "target", TTL: 300}, // relative: target.example.com
+	}
+
+	var calls []call
+	c := newFakeClient(stored, &calls)
+	for _, data := range []string{"x.example.no", "x.example.no."} {
+		calls = nil
+		if err := c.DeleteRecord("example.com", DNSRecord{Host: "www", Type: "CNAME", Data: data}); err != nil {
+			t.Fatalf("delete with %q: %v", data, err)
+		}
+		if got := lastCall(t, calls); got.method != "DELETE" || got.path != "/domains/1/dns/8" {
+			t.Errorf("unexpected call %+v", got)
+		}
+	}
+
+	calls = nil
+	if err := c.DeleteRecord("example.com", DNSRecord{Host: "rel", Type: "CNAME", Data: "target.example.com"}); err != nil {
+		t.Fatalf("delete relative: %v", err)
+	}
+	if got := lastCall(t, calls); got.path != "/domains/1/dns/9" {
+		t.Errorf("unexpected call %+v", got)
+	}
+
+	// a desired target is absolute, so "target" must not match the relative "target"
+	if err := c.DeleteRecord("example.com", DNSRecord{Host: "rel", Type: "CNAME", Data: "target"}); err == nil {
+		t.Error("expected no match for a different hostname")
+	}
+
+	calls = nil
+	ok := c.UpdateRecord("example.com",
+		DNSRecord{Host: "www", Type: "CNAME", Data: "x.example.no"},
+		DNSRecord{Host: "www", Type: "CNAME", Data: "y.example.no", TTL: 600})
+	if !ok {
+		t.Fatal("update failed")
+	}
+	got := lastCall(t, calls)
+	var m map[string]any
+	_ = json.Unmarshal([]byte(got.body), &m)
+	if got.method != "PUT" || got.path != "/domains/1/dns/8" || m["data"] != "y.example.no" {
+		t.Errorf("unexpected call %+v", got)
 	}
 }

@@ -189,15 +189,19 @@ func (c *Client) getDNSRecordByHostDataType(domain Domain, want DNSRecord) (*DNS
 		if r.Host != want.Host || r.Type != want.Type {
 			continue
 		}
-		if want.Type == "MX" {
-			// Domeneshop stores MX hosts with a trailing dot, external-dns uses none
-			if r.Priority == want.Priority && sameHostname(r.Data, want.Data) {
+		switch want.Type {
+		case "MX":
+			if r.Priority == want.Priority && sameHostname(r.Data, want.Data, domain.Name) {
 				return &r, nil
 			}
-			continue
-		}
-		if r.Data == want.Data {
-			return &r, nil
+		case "CNAME":
+			if sameHostname(r.Data, want.Data, domain.Name) {
+				return &r, nil
+			}
+		default:
+			if r.Data == want.Data {
+				return &r, nil
+			}
 		}
 	}
 
@@ -205,8 +209,30 @@ func (c *Client) getDNSRecordByHostDataType(domain Domain, want DNSRecord) (*DNS
 
 }
 
-func sameHostname(a, b string) bool {
-	return strings.EqualFold(strings.TrimSuffix(a, "."), strings.TrimSuffix(b, "."))
+// ExpandHostname returns the hostname a stored CNAME or MX target refers to, as an
+// FQDN without trailing dot, which is external-dns's normalized form.
+// Domeneshop stores absolute targets with a trailing dot ("mail.example.no.") and
+// treats a target without one as relative to the domain ("mail" is "mail.<zone>",
+// "@" is the zone itself).
+func ExpandHostname(data, zone string) string {
+	data = strings.TrimSpace(data)
+	if data == "@" {
+		return zone
+	}
+	if strings.HasSuffix(data, ".") {
+		return strings.TrimSuffix(data, ".")
+	}
+	if data == "" {
+		return data
+	}
+	return data + "." + zone
+}
+
+// sameHostname compares a stored target (see ExpandHostname) with a desired one.
+// The desired target comes from external-dns, which sends absolute names with or
+// without a trailing dot, so it is never treated as relative.
+func sameHostname(stored, want, zone string) bool {
+	return strings.EqualFold(ExpandHostname(stored, zone), strings.TrimSuffix(want, "."))
 }
 
 // GetDomains returns the domains with DNS service (cached, see SetDomainCacheTTL).

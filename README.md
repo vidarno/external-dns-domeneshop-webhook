@@ -20,7 +20,7 @@ Upgrading from external-dns v0.21 or older? Read [Upgrading to external-dns v0.2
 | Feature | Supported |
 |---|---|
 | Create, update and delete records | Yes |
-| Record types A, AAAA, CNAME, TXT | Yes (live-tested with A and TXT) |
+| Record types A, AAAA, CNAME, TXT | Yes (live-tested with A, CNAME and TXT) |
 | MX | Yes (targets are `"<priority> <host>"`, e.g. `10 mx.example.com`; several MX targets per name work; live-tested against the Domeneshop API) |
 | SRV, CAA and other types | No (existing records are read, but not managed) |
 | Several targets per name | Yes |

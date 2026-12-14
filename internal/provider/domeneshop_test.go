@@ -157,12 +157,29 @@ func TestEndpointToDnsRecordMX(t *testing.T) {
 	if r.Type != "MX" || r.Host != "@" || r.Data != "mx2.example.com" || r.Priority != 20 || r.TTL != 3600 {
 		t.Errorf("unexpected record %+v", r)
 	}
-	if got := recordTarget(r); got != "20 mx2.example.com" {
-		t.Errorf("unexpected target %q", got)
+	// Domeneshop returns absolute hosts with a trailing dot, relative ones as written
+	for _, data := range []string{"mx2.example.com.", "mx2"} {
+		r.Data = data
+		if got := recordTarget(r, "example.com"); got != "20 mx2.example.com" {
+			t.Errorf("recordTarget(%q) = %q", data, got)
+		}
 	}
-	r.Data = "mx2.example.com." // as returned by Domeneshop
-	if got := recordTarget(r); got != "20 mx2.example.com" {
-		t.Errorf("unexpected target %q", got)
+}
+
+func TestRecordTargetCNAME(t *testing.T) {
+	for _, tc := range []struct{ data, want string }{
+		{"x.example.no.", "x.example.no"},
+		{"app", "app.example.com"},
+		{"@", "example.com"},
+	} {
+		r := domeneshop.DNSRecord{Type: "CNAME", Data: tc.data}
+		if got := recordTarget(r, "example.com"); got != tc.want {
+			t.Errorf("recordTarget(%q) = %q, want %q", tc.data, got, tc.want)
+		}
+	}
+	// other types are passed through untouched
+	if got := recordTarget(domeneshop.DNSRecord{Type: "TXT", Data: "v=spf1 -all"}, "example.com"); got != "v=spf1 -all" {
+		t.Errorf("TXT changed: %q", got)
 	}
 }
 
