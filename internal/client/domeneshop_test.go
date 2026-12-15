@@ -352,3 +352,119 @@ func TestRequestCancelledByContext(t *testing.T) {
 		t.Fatal("in-flight request was not cancelled with its context")
 	}
 }
+
+func countCalls(calls []call, method, path string) int {
+	n := 0
+	for _, c := range calls {
+		if c.method == method && c.path == path {
+			n++
+		}
+	}
+	return n
+}
+
+func TestRecordCacheListsZoneOncePerBatch(t *testing.T) {
+	var calls []call
+	c := newFakeClient([]DNSRecord{
+		{ID: 1, Host: "a", Type: "A", Data: "1.1.1.1", TTL: 300},
+		{ID: 2, Host: "b", Type: "A", Data: "2.2.2.2", TTL: 300},
+		{ID: 3, Host: "c", Type: "A", Data: "3.3.3.3", TTL: 300},
+		{ID: 4, Host: "d", Type: "A", Data: "4.4.4.4", TTL: 300},
+	}, &calls)
+	ctx := WithRecordCache(context.Background())
+
+	if !c.UpdateRecord(ctx, "example.com", DNSRecord{Host: "a", Type: "A", Data: "1.1.1.1"}, DNSRecord{Host: "a", Type: "A", Data: "9.9.9.9", TTL: 300}) {
+		t.Fatal("update a failed")
+	}
+	if !c.UpdateRecord(ctx, "example.com", DNSRecord{Host: "b", Type: "A", Data: "2.2.2.2"}, DNSRecord{Host: "b", Type: "A", Data: "8.8.8.8", TTL: 300}) {
+		t.Fatal("update b failed")
+	}
+	if err := c.DeleteRecord(ctx, "example.com", DNSRecord{Host: "c", Type: "A", Data: "3.3.3.3"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.DeleteRecord(ctx, "example.com", DNSRecord{Host: "d", Type: "A", Data: "4.4.4.4"}); err != nil {
+		t.Fatal(err)
+	}
+	if n := countCalls(calls, "GET", "/domains/1/dns"); n != 1 {
+		t.Errorf("record list calls = %d, want 1", n)
+	}
+	if countCalls(calls, "PUT", "/domains/1/dns/1") != 1 || countCalls(calls, "PUT", "/domains/1/dns/2") != 1 ||
+		countCalls(calls, "DELETE", "/domains/1/dns/3") != 1 || countCalls(calls, "DELETE", "/domains/1/dns/4") != 1 {
+		t.Errorf("unexpected writes: %+v", calls)
+	}
+}
+
+func TestWithoutRecordCacheListsZoneEveryTime(t *testing.T) {
+	var calls []call
+	c := newFakeClient([]DNSRecord{
+		{ID: 3, Host: "c", Type: "A", Data: "3.3.3.3"},
+		{ID: 4, Host: "d", Type: "A", Data: "4.4.4.4"},
+	}, &calls)
+	c.DeleteRecord(context.Background(), "example.com", DNSRecord{Host: "c", Type: "A", Data: "3.3.3.3"})
+	c.DeleteRecord(context.Background(), "example.com", DNSRecord{Host: "d", Type: "A", Data: "4.4.4.4"})
+	if n := countCalls(calls, "GET", "/domains/1/dns"); n != 2 {
+		t.Errorf("record list calls = %d, want 2", n)
+	}
+}
+
+func TestRecordCacheStaysConsistent(t *testing.T) {
+	var calls []call
+	c := newFakeClient([]DNSRecord{{ID: 3, Host: "c", Type: "A", Data: "3.3.3.3"}}, &calls)
+	ctx := WithRecordCache(context.Background())
+
+	if err := c.DeleteRecord(ctx, "example.com", DNSRecord{Host: "c", Type: "A", Data: "3.3.3.3"}); err != nil {
+		t.Fatal(err)
+	}
+	// Deleted within this call: the cached list must no longer contain it, and
+	// no new listing is made to find out.
+	if err := c.DeleteRecord(ctx, "example.com", DNSRecord{Host: "c", Type: "A", Data: "3.3.3.3"}); err == nil {
+		t.Error("second delete of the same record should not find it")
+	}
+	if n := countCalls(calls, "GET", "/domains/1/dns"); n != 1 {
+		t.Errorf("record list calls = %d, want 1", n)
+	}
+}
+
+func TestRecordCacheSeesCreatedRecord(t *testing.T) {
+	var calls []call
+	c := newFakeClient(nil, &calls)
+	// Answer POST with the new record's id, as the real API does.
+	base := c.http.Transport
+	c.http.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.Method == "POST" {
+			calls = append(calls, call{r.Method, r.URL.Path, ""})
+			return &http.Response{StatusCode: 201, Status: "201 Created", Body: io.NopCloser(strings.NewReader(`{"id":77}`))}, nil
+		}
+		return base.RoundTrip(r)
+	})
+	ctx := WithRecordCache(context.Background())
+
+	// Prime the cache with an empty zone, then create and delete the record.
+	if err := c.DeleteRecord(ctx, "example.com", DNSRecord{Host: "x", Type: "A", Data: "1.2.3.4"}); err == nil {
+		t.Fatal("expected not found")
+	}
+	if !c.CreateRecord(ctx, "example.com", DNSRecord{Host: "x", Type: "A", Data: "1.2.3.4", TTL: 300}) {
+		t.Fatal("create failed")
+	}
+	if err := c.DeleteRecord(ctx, "example.com", DNSRecord{Host: "x", Type: "A", Data: "1.2.3.4"}); err != nil {
+		t.Fatal(err)
+	}
+	if countCalls(calls, "DELETE", "/domains/1/dns/77") != 1 {
+		t.Errorf("expected delete of new record 77: %+v", calls)
+	}
+	if n := countCalls(calls, "GET", "/domains/1/dns"); n != 1 {
+		t.Errorf("record list calls = %d, want 1", n)
+	}
+}
+
+func TestRecordCacheInvalidatedWhenCreateReturnsNoID(t *testing.T) {
+	var calls []call
+	c := newFakeClient(nil, &calls)
+	ctx := WithRecordCache(context.Background())
+	c.DeleteRecord(ctx, "example.com", DNSRecord{Host: "x", Type: "A", Data: "1.2.3.4"}) // primes cache
+	c.CreateRecord(ctx, "example.com", DNSRecord{Host: "x", Type: "A", Data: "1.2.3.4", TTL: 300})
+	c.DeleteRecord(ctx, "example.com", DNSRecord{Host: "x", Type: "A", Data: "1.2.3.4"})
+	if n := countCalls(calls, "GET", "/domains/1/dns"); n != 2 {
+		t.Errorf("record list calls = %d, want 2 (relisted after create without id)", n)
+	}
+}

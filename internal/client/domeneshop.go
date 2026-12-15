@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -43,6 +44,78 @@ type Client struct {
 	domains        []Domain
 	domainsFetched time.Time
 	domainsValid   bool
+
+	apiCalls atomic.Int64
+}
+
+// APICalls returns how many requests the client has sent to the API so far.
+func (c *Client) APICalls() int64 {
+	return c.apiCalls.Load()
+}
+
+type recordCacheKey struct{}
+
+// recordCache holds each domain's record list for the lifetime of one
+// ApplyChanges call, so a batch of updates and deletes lists a zone once
+// instead of once per record. It is never shared between calls.
+type recordCache struct {
+	mu      sync.Mutex
+	records map[int][]DNSRecord
+}
+
+// WithRecordCache returns a context that makes UpdateRecord, DeleteRecord and
+// CreateRecord reuse one record list per domain. Use it for one batch of
+// changes only: the cache is kept consistent with the writes made through the
+// client, but it never sees changes made by anyone else.
+func WithRecordCache(ctx context.Context) context.Context {
+	return context.WithValue(ctx, recordCacheKey{}, &recordCache{records: map[int][]DNSRecord{}})
+}
+
+func cacheFrom(ctx context.Context) *recordCache {
+	rc, _ := ctx.Value(recordCacheKey{}).(*recordCache)
+	return rc
+}
+
+// zoneRecords returns the domain's records, listing them only if the context's
+// cache does not have them yet. Without a cache every call lists the zone.
+func (c *Client) zoneRecords(ctx context.Context, domainID int) ([]DNSRecord, error) {
+	rc := cacheFrom(ctx)
+	if rc == nil {
+		return c.GetRecords(ctx, domainID)
+	}
+	rc.mu.Lock()
+	defer rc.mu.Unlock()
+	if recs, ok := rc.records[domainID]; ok {
+		return recs, nil
+	}
+	recs, err := c.GetRecords(ctx, domainID)
+	if err != nil {
+		return nil, err
+	}
+	rc.records[domainID] = recs
+	return recs, nil
+}
+
+// cacheMutate applies fn to the cached list of a domain, if there is one.
+func cacheMutate(ctx context.Context, domainID int, fn func([]DNSRecord) []DNSRecord) {
+	rc := cacheFrom(ctx)
+	if rc == nil {
+		return
+	}
+	rc.mu.Lock()
+	defer rc.mu.Unlock()
+	if recs, ok := rc.records[domainID]; ok {
+		rc.records[domainID] = fn(recs)
+	}
+}
+
+// cacheInvalidate forgets a domain's cached list, so the next lookup lists it again.
+func cacheInvalidate(ctx context.Context, domainID int) {
+	if rc := cacheFrom(ctx); rc != nil {
+		rc.mu.Lock()
+		delete(rc.records, domainID)
+		rc.mu.Unlock()
+	}
 }
 
 // Domain JSON data structure
@@ -188,9 +261,7 @@ func (c *Client) GetDomainByName(ctx context.Context, domain string) (*Domain, e
 // For MX records the priority must match as well, since a host can have several MX records
 // with the same data and different priorities.
 func (c *Client) getDNSRecordByHostDataType(ctx context.Context, domain Domain, want DNSRecord) (*DNSRecord, error) {
-	var records []DNSRecord
-
-	err := c.request(ctx, "GET", fmt.Sprintf("domains/%d/dns", domain.ID), nil, &records)
+	records, err := c.zoneRecords(ctx, domain.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -320,7 +391,20 @@ func (c *Client) DeleteRecord(ctx context.Context, domainZone string, dnsRecord 
 		return fmt.Errorf("unsupported recordType")
 	}
 
-	return c.request(ctx, "DELETE", fmt.Sprintf("domains/%d/dns/%d", domain.ID, record.ID), nil, nil)
+	if err := c.request(ctx, "DELETE", fmt.Sprintf("domains/%d/dns/%d", domain.ID, record.ID), nil, nil); err != nil {
+		return err
+	}
+	id := record.ID
+	cacheMutate(ctx, domain.ID, func(recs []DNSRecord) []DNSRecord {
+		out := make([]DNSRecord, 0, len(recs))
+		for _, r := range recs {
+			if r.ID != id {
+				out = append(out, r)
+			}
+		}
+		return out
+	})
+	return nil
 }
 
 // UpdateRecord updates the record matching oldDnsRecord with values from newDnsRecord
@@ -372,6 +456,7 @@ func (c *Client) request(ctx context.Context, method string, endpoint string, re
 
 	req.Header.Set("User-Agent", "external-dns-domeneshop-webhook/v"+versionInfo)
 
+	c.apiCalls.Add(1)
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return err
@@ -386,7 +471,7 @@ func (c *Client) request(ctx context.Context, method string, endpoint string, re
 		return fmt.Errorf("API returned %s: %s", resp.Status, respBody)
 	}
 
-	if v != nil {
+	if v != nil && len(bytes.TrimSpace(respBody)) > 0 {
 		return json.Unmarshal(respBody, &v)
 	}
 	return nil
@@ -405,7 +490,7 @@ func (c *Client) createSimpleRecord(ctx context.Context, domain *Domain, record 
 		return err
 	}
 
-	return c.request(ctx, "POST", fmt.Sprintf("domains/%d/dns", domain.ID), jsonRecord, nil)
+	return c.postRecord(ctx, domain, jsonRecord, record)
 }
 
 func (c *Client) createMXRecord(ctx context.Context, domain *Domain, record DNSRecord) error {
@@ -416,7 +501,26 @@ func (c *Client) createMXRecord(ctx context.Context, domain *Domain, record DNSR
 		return err
 	}
 
-	return c.request(ctx, "POST", fmt.Sprintf("domains/%d/dns", domain.ID), jsonRecord, nil)
+	return c.postRecord(ctx, domain, jsonRecord, record)
+}
+
+// postRecord creates a record and adds it to the cached zone list. The API
+// answers with the new record's id; if it does not, the cached list is dropped
+// so it is listed again if needed.
+func (c *Client) postRecord(ctx context.Context, domain *Domain, body []byte, record DNSRecord) error {
+	var created struct {
+		ID int `json:"id"`
+	}
+	if err := c.request(ctx, "POST", fmt.Sprintf("domains/%d/dns", domain.ID), body, &created); err != nil {
+		return err
+	}
+	if created.ID == 0 {
+		cacheInvalidate(ctx, domain.ID)
+		return nil
+	}
+	record.ID = created.ID
+	cacheMutate(ctx, domain.ID, func(recs []DNSRecord) []DNSRecord { return append(recs, record) })
+	return nil
 }
 
 func (c *Client) updateSimpleRecord(ctx context.Context, domain *Domain, oldRecord *DNSRecord, newRecord DNSRecord) error {
@@ -436,5 +540,22 @@ func (c *Client) updateSimpleRecord(ctx context.Context, domain *Domain, oldReco
 		return err
 	}
 
-	return c.request(ctx, "PUT", fmt.Sprintf("domains/%d/dns/%d", domain.ID, oldRecord.ID), jsonRecord, nil)
+	if err := c.request(ctx, "PUT", fmt.Sprintf("domains/%d/dns/%d", domain.ID, oldRecord.ID), jsonRecord, nil); err != nil {
+		// The record may or may not have changed.
+		cacheInvalidate(ctx, domain.ID)
+		return err
+	}
+	updated := newRecord
+	updated.ID = oldRecord.ID
+	cacheMutate(ctx, domain.ID, func(recs []DNSRecord) []DNSRecord {
+		out := make([]DNSRecord, len(recs))
+		copy(out, recs)
+		for i := range out {
+			if out[i].ID == updated.ID {
+				out[i] = updated
+			}
+		}
+		return out
+	})
+	return nil
 }
