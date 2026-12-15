@@ -65,6 +65,18 @@ Domeneshop invalidates API tokens and blocks IPs that call its API too often. Th
 
 The consequence is that a domain you add to the Domeneshop account is not seen by the webhook until the cache expires or the webhook restarts. Records themselves are always read live on each sync.
 
+# Timeouts
+
+The webhook never waits forever on a stalled connection. These variables take whole seconds (`45`) or a duration (`45s`, `2m`); `0` removes the limit and logs a warning. An invalid value makes the webhook exit at startup.
+
+| Variable | Applies to | Default |
+|---|---|---|
+| `API_TIMEOUT` | Each request from the webhook to the Domeneshop API | `30s` |
+| `READ_TIMEOUT` | Reading a request from external-dns (webhook and health servers) | `30s` |
+| `WRITE_TIMEOUT` | Writing the response, i.e. the longest a request such as a large `ApplyChanges` may take | `5m` |
+
+Applying changes makes several sequential API calls per record, so keep `WRITE_TIMEOUT` well above what your largest sync needs. Requests to the API are tied to the request from external-dns, so if external-dns gives up and disconnects, calls still in flight to Domeneshop are cancelled. Note that the names match the `cloudless-no` webhook, but this webhook reads seconds or durations, not milliseconds.
+
 # Dry run
 
 Set `DRY_RUN=true` on the webhook container to make it log every record it would create, update or delete (`dry run: would create record ...`) without changing anything at Domeneshop. Reading records still works. This is separate from external-dns's own `--dry-run` flag: use the webhook setting to see exactly which Domeneshop changes a sync would make while external-dns runs normally. external-dns will keep asking for the same changes on every sync until you turn dry run off. Accepts `true` or `false`; anything else makes the webhook exit at startup. The webhook logs a warning at startup when dry run is on.

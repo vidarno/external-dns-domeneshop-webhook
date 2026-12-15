@@ -2,6 +2,7 @@ package client
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -20,6 +21,10 @@ const version string = "0.0.1"
 // fetched again. The domain list almost never changes, and Domeneshop
 // invalidates API tokens and blocks IPs that call the API too often.
 const DefaultDomainCacheTTL = time.Hour
+
+// DefaultAPITimeout is the time limit for one request to the Domeneshop API,
+// so a hung connection cannot block a sync forever.
+const DefaultAPITimeout = 30 * time.Second
 
 // This code was based on the cert-manager-webhook-domeneshop made by Domeneshop
 // and extending it with more functions and support for other recordtypes than TXT
@@ -111,13 +116,18 @@ func NewClient(apiToken, apiSecret string) *Client {
 		APIToken:  apiToken,
 		APISecret: apiSecret,
 		BaseURL:   apiURL,
-		http:      http.Client{},
+		http:      http.Client{Timeout: DefaultAPITimeout},
 
 		domainCacheTTL: DefaultDomainCacheTTL,
 		now:            time.Now,
 	}
 
 	return &client
+}
+
+// SetTimeout sets the time limit for one request to the API. 0 means no limit.
+func (c *Client) SetTimeout(d time.Duration) {
+	c.http.Timeout = d
 }
 
 // SetDomainCacheTTL sets how long the domain list is cached. 0 disables the
@@ -131,7 +141,7 @@ func (c *Client) SetDomainCacheTTL(ttl time.Duration) {
 // allDomains returns the account's domains, from the cache while it is fresh.
 // If refreshing fails and an older list exists, the older list is returned so
 // a short API outage does not stop every sync.
-func (c *Client) allDomains() ([]Domain, error) {
+func (c *Client) allDomains(ctx context.Context) ([]Domain, error) {
 	c.domainsMu.Lock()
 	defer c.domainsMu.Unlock()
 
@@ -140,7 +150,7 @@ func (c *Client) allDomains() ([]Domain, error) {
 	}
 
 	var domains []Domain
-	if err := c.request("GET", "domains", nil, &domains); err != nil {
+	if err := c.request(ctx, "GET", "domains", nil, &domains); err != nil {
 		if c.domainsValid {
 			slog.Warn("failed to refresh domain list, using cached list", "age", c.now().Sub(c.domainsFetched).String(), "error", err)
 			return c.domains, nil
@@ -155,8 +165,8 @@ func (c *Client) allDomains() ([]Domain, error) {
 
 // GetDomainByName looks up the domain list (cached, see SetDomainCacheTTL) and returns the Domain object
 // for the matching domain.
-func (c *Client) GetDomainByName(domain string) (*Domain, error) {
-	domains, err := c.allDomains()
+func (c *Client) GetDomainByName(ctx context.Context, domain string) (*Domain, error) {
+	domains, err := c.allDomains(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -177,10 +187,10 @@ func (c *Client) GetDomainByName(domain string) (*Domain, error) {
 // getDNSRecordByHostDataType finds the first matching DNS record with the provided host, data and type.
 // For MX records the priority must match as well, since a host can have several MX records
 // with the same data and different priorities.
-func (c *Client) getDNSRecordByHostDataType(domain Domain, want DNSRecord) (*DNSRecord, error) {
+func (c *Client) getDNSRecordByHostDataType(ctx context.Context, domain Domain, want DNSRecord) (*DNSRecord, error) {
 	var records []DNSRecord
 
-	err := c.request("GET", fmt.Sprintf("domains/%d/dns", domain.ID), nil, &records)
+	err := c.request(ctx, "GET", fmt.Sprintf("domains/%d/dns", domain.ID), nil, &records)
 	if err != nil {
 		return nil, err
 	}
@@ -236,10 +246,10 @@ func sameHostname(stored, want, zone string) bool {
 }
 
 // GetDomains returns the domains with DNS service (cached, see SetDomainCacheTTL).
-func (c *Client) GetDomains() ([]Domain, error) {
+func (c *Client) GetDomains(ctx context.Context) ([]Domain, error) {
 	domains_list := make([]Domain, 0)
 
-	domains, err := c.allDomains()
+	domains, err := c.allDomains(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -257,11 +267,11 @@ func (c *Client) GetDomains() ([]Domain, error) {
 
 // GetRecords fetches the records for the specified domain.
 // A domain without any records returns an empty slice and no error.
-func (c *Client) GetRecords(domainId int) ([]DNSRecord, error) {
+func (c *Client) GetRecords(ctx context.Context, domainId int) ([]DNSRecord, error) {
 	records := make([]DNSRecord, 0)
 	endpoint := "domains/" + strconv.Itoa(domainId) + "/dns"
 
-	err := c.request("GET", endpoint, nil, &records)
+	err := c.request(ctx, "GET", endpoint, nil, &records)
 	if err != nil {
 		return nil, err
 	}
@@ -269,17 +279,17 @@ func (c *Client) GetRecords(domainId int) ([]DNSRecord, error) {
 	return records, nil
 }
 
-func (c *Client) CreateRecord(domainZone string, record DNSRecord) bool {
+func (c *Client) CreateRecord(ctx context.Context, domainZone string, record DNSRecord) bool {
 	var err error
-	domain, err := c.GetDomainByName(domainZone)
+	domain, err := c.GetDomainByName(ctx, domainZone)
 	if err != nil {
 		return false
 	}
 	switch record.Type {
 	case "A", "AAAA", "CNAME", "TXT":
-		err = c.createSimpleRecord(domain, record)
+		err = c.createSimpleRecord(ctx, domain, record)
 	case "MX":
-		err = c.createMXRecord(domain, record)
+		err = c.createMXRecord(ctx, domain, record)
 	default:
 		// We can't handle other types at the moment
 		return false
@@ -290,9 +300,9 @@ func (c *Client) CreateRecord(domainZone string, record DNSRecord) bool {
 }
 
 // DeleteRecord deletes the DNS record matching the provided host and data
-func (c *Client) DeleteRecord(domainZone string, dnsRecord DNSRecord) error {
+func (c *Client) DeleteRecord(ctx context.Context, domainZone string, dnsRecord DNSRecord) error {
 
-	domain, err := c.GetDomainByName(domainZone)
+	domain, err := c.GetDomainByName(ctx, domainZone)
 	if err != nil {
 		return fmt.Errorf("failed to find domain with name %s", domainZone)
 	}
@@ -301,7 +311,7 @@ func (c *Client) DeleteRecord(domainZone string, dnsRecord DNSRecord) error {
 
 	switch dnsRecord.Type {
 	case "A", "AAAA", "CNAME", "TXT", "MX":
-		record, err = c.getDNSRecordByHostDataType(*domain, dnsRecord)
+		record, err = c.getDNSRecordByHostDataType(ctx, *domain, dnsRecord)
 		if err != nil {
 			return fmt.Errorf("failed to find record with data %s", dnsRecord.Data)
 		}
@@ -310,13 +320,13 @@ func (c *Client) DeleteRecord(domainZone string, dnsRecord DNSRecord) error {
 		return fmt.Errorf("unsupported recordType")
 	}
 
-	return c.request("DELETE", fmt.Sprintf("domains/%d/dns/%d", domain.ID, record.ID), nil, nil)
+	return c.request(ctx, "DELETE", fmt.Sprintf("domains/%d/dns/%d", domain.ID, record.ID), nil, nil)
 }
 
 // UpdateRecord updates the record matching oldDnsRecord with values from newDnsRecord
-func (c *Client) UpdateRecord(domainZone string, oldDnsRecord, newDnsRecord DNSRecord) bool {
+func (c *Client) UpdateRecord(ctx context.Context, domainZone string, oldDnsRecord, newDnsRecord DNSRecord) bool {
 
-	domain, err := c.GetDomainByName(domainZone)
+	domain, err := c.GetDomainByName(ctx, domainZone)
 	if err != nil {
 		// failed to find domain with name domainZone
 		return false
@@ -326,12 +336,12 @@ func (c *Client) UpdateRecord(domainZone string, oldDnsRecord, newDnsRecord DNSR
 
 	switch recordType {
 	case "A", "AAAA", "CNAME", "TXT", "MX":
-		record, err := c.getDNSRecordByHostDataType(*domain, oldDnsRecord)
+		record, err := c.getDNSRecordByHostDataType(ctx, *domain, oldDnsRecord)
 		if err != nil {
 			// failed to find record with data oldDnsRecord.Data
 			return false
 		}
-		err = c.updateSimpleRecord(domain, record, newDnsRecord)
+		err = c.updateSimpleRecord(ctx, domain, record, newDnsRecord)
 		if err != nil {
 			// failed to update record with data newDnsRecord.Data
 			return false
@@ -347,11 +357,11 @@ func (c *Client) UpdateRecord(domainZone string, oldDnsRecord, newDnsRecord DNSR
 
 // request makes a request against the API with an optional body, and makes sure
 // that the required Authorization header is set using `setBasicAuth`
-func (c *Client) request(method string, endpoint string, reqBody []byte, v interface{}) error {
+func (c *Client) request(ctx context.Context, method string, endpoint string, reqBody []byte, v interface{}) error {
 
 	var buf = bytes.NewBuffer(reqBody)
 
-	req, err := http.NewRequest(method, fmt.Sprintf("%s/%s", c.BaseURL, endpoint), buf)
+	req, err := http.NewRequestWithContext(ctx, method, fmt.Sprintf("%s/%s", c.BaseURL, endpoint), buf)
 	if err != nil {
 		return err
 	}
@@ -382,7 +392,7 @@ func (c *Client) request(method string, endpoint string, reqBody []byte, v inter
 	return nil
 }
 
-func (c *Client) createSimpleRecord(domain *Domain, record DNSRecord) error {
+func (c *Client) createSimpleRecord(ctx context.Context, domain *Domain, record DNSRecord) error {
 
 	jsonRecord, err := json.Marshal(DNSRecord{
 		Data: record.Data,
@@ -395,10 +405,10 @@ func (c *Client) createSimpleRecord(domain *Domain, record DNSRecord) error {
 		return err
 	}
 
-	return c.request("POST", fmt.Sprintf("domains/%d/dns", domain.ID), jsonRecord, nil)
+	return c.request(ctx, "POST", fmt.Sprintf("domains/%d/dns", domain.ID), jsonRecord, nil)
 }
 
-func (c *Client) createMXRecord(domain *Domain, record DNSRecord) error {
+func (c *Client) createMXRecord(ctx context.Context, domain *Domain, record DNSRecord) error {
 
 	jsonRecord, err := json.Marshal(newMXPayload(record))
 
@@ -406,10 +416,10 @@ func (c *Client) createMXRecord(domain *Domain, record DNSRecord) error {
 		return err
 	}
 
-	return c.request("POST", fmt.Sprintf("domains/%d/dns", domain.ID), jsonRecord, nil)
+	return c.request(ctx, "POST", fmt.Sprintf("domains/%d/dns", domain.ID), jsonRecord, nil)
 }
 
-func (c *Client) updateSimpleRecord(domain *Domain, oldRecord *DNSRecord, newRecord DNSRecord) error {
+func (c *Client) updateSimpleRecord(ctx context.Context, domain *Domain, oldRecord *DNSRecord, newRecord DNSRecord) error {
 
 	var payload interface{} = DNSRecord{
 		Data: newRecord.Data,
@@ -426,5 +436,5 @@ func (c *Client) updateSimpleRecord(domain *Domain, oldRecord *DNSRecord, newRec
 		return err
 	}
 
-	return c.request("PUT", fmt.Sprintf("domains/%d/dns/%d", domain.ID, oldRecord.ID), jsonRecord, nil)
+	return c.request(ctx, "PUT", fmt.Sprintf("domains/%d/dns/%d", domain.ID, oldRecord.ID), jsonRecord, nil)
 }

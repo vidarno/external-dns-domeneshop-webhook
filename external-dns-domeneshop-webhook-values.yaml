@@ -38,6 +38,8 @@ provider:
       # DRY_RUN=true logs the record changes instead of applying them.
       # DOMAIN_CACHE_TTL: how long the Domeneshop domain list is cached (seconds or e.g. 30m; default 3600).
       # Keep it high: Domeneshop blocks API tokens and IPs that call the API too often.
+      # API_TIMEOUT (default 30s), READ_TIMEOUT (default 30s) and WRITE_TIMEOUT (default 5m):
+      # time limits for Domeneshop API requests and for the webhook's own HTTP servers.
       - name: TOKEN
         valueFrom:
           secretKeyRef:
