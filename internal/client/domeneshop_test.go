@@ -1,6 +1,7 @@
 package client
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -53,7 +54,7 @@ func lastCall(t *testing.T, calls []call) call {
 func TestMXRecordDecodesIntegerPriority(t *testing.T) {
 	var calls []call
 	c := newFakeClient([]DNSRecord{{ID: 5, Host: "@", Type: "MX", Data: "mx.example.com", TTL: 3600, Priority: 10}}, &calls)
-	recs, err := c.GetRecords(1)
+	recs, err := c.GetRecords(context.Background(), 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +81,7 @@ func TestCreateMXRecord(t *testing.T) {
 	var calls []call
 	c := newFakeClient(nil, &calls)
 	// priority 0 is valid and must be sent
-	if !c.CreateRecord("example.com", DNSRecord{Host: "@", Type: "MX", Data: "mx.example.com", TTL: 3600, Priority: 0}) {
+	if !c.CreateRecord(context.Background(), "example.com", DNSRecord{Host: "@", Type: "MX", Data: "mx.example.com", TTL: 3600, Priority: 0}) {
 		t.Fatal("create failed")
 	}
 	got := lastCall(t, calls)
@@ -100,7 +101,7 @@ func TestDeleteMXRecordMatchesPriority(t *testing.T) {
 		{ID: 5, Host: "@", Type: "MX", Data: "mx.example.com.", Priority: 10},
 		{ID: 6, Host: "@", Type: "MX", Data: "mx.example.com.", Priority: 20},
 	}, &calls)
-	err := c.DeleteRecord("example.com", DNSRecord{Host: "@", Type: "MX", Data: "mx.example.com", Priority: 20})
+	err := c.DeleteRecord(context.Background(), "example.com", DNSRecord{Host: "@", Type: "MX", Data: "mx.example.com", Priority: 20})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,13 +111,13 @@ func TestDeleteMXRecordMatchesPriority(t *testing.T) {
 	// Domeneshop stores MX hosts with a trailing dot, external-dns does not send one
 	calls = nil
 	c = newFakeClient([]DNSRecord{{ID: 7, Host: "@", Type: "MX", Data: "mx.example.com.", Priority: 10}}, &calls)
-	if err := c.DeleteRecord("example.com", DNSRecord{Host: "@", Type: "MX", Data: "mx.example.com", Priority: 10}); err != nil {
+	if err := c.DeleteRecord(context.Background(), "example.com", DNSRecord{Host: "@", Type: "MX", Data: "mx.example.com", Priority: 10}); err != nil {
 		t.Fatal(err)
 	}
 	if got := lastCall(t, calls); got.path != "/domains/1/dns/7" {
 		t.Errorf("unexpected call %+v", got)
 	}
-	if err := c.DeleteRecord("example.com", DNSRecord{Host: "@", Type: "MX", Data: "mx.example.com", Priority: 30}); err == nil {
+	if err := c.DeleteRecord(context.Background(), "example.com", DNSRecord{Host: "@", Type: "MX", Data: "mx.example.com", Priority: 30}); err == nil {
 		t.Error("expected error for missing priority")
 	}
 }
@@ -124,7 +125,7 @@ func TestDeleteMXRecordMatchesPriority(t *testing.T) {
 func TestUpdateMXRecord(t *testing.T) {
 	var calls []call
 	c := newFakeClient([]DNSRecord{{ID: 5, Host: "@", Type: "MX", Data: "mx.example.com.", Priority: 10}}, &calls)
-	ok := c.UpdateRecord("example.com",
+	ok := c.UpdateRecord(context.Background(), "example.com",
 		DNSRecord{Host: "@", Type: "MX", Data: "mx.example.com", Priority: 10},
 		DNSRecord{Host: "@", Type: "MX", Data: "mx.example.com", TTL: 600, Priority: 5})
 	if !ok {
@@ -144,7 +145,7 @@ func TestUpdateMXRecord(t *testing.T) {
 func TestSimpleRecordBodyHasNoPriority(t *testing.T) {
 	var calls []call
 	c := newFakeClient(nil, &calls)
-	c.CreateRecord("example.com", DNSRecord{Host: "www", Type: "A", Data: "1.2.3.4", TTL: 300})
+	c.CreateRecord(context.Background(), "example.com", DNSRecord{Host: "www", Type: "A", Data: "1.2.3.4", TTL: 300})
 	if strings.Contains(lastCall(t, calls).body, "priority") {
 		t.Errorf("unexpected priority in %s", lastCall(t, calls).body)
 	}
@@ -168,13 +169,13 @@ func TestDomainListIsCached(t *testing.T) {
 
 	// Many lookups, including the ones every record change makes, cost one API call.
 	for i := 0; i < 5; i++ {
-		if _, err := c.GetDomains(); err != nil {
+		if _, err := c.GetDomains(context.Background()); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := c.GetDomainByName("example.com"); err != nil {
+		if _, err := c.GetDomainByName(context.Background(), "example.com"); err != nil {
 			t.Fatal(err)
 		}
-		if !c.CreateRecord("example.com", DNSRecord{Host: "a", Type: "A", Data: "1.2.3.4", TTL: 300}) {
+		if !c.CreateRecord(context.Background(), "example.com", DNSRecord{Host: "a", Type: "A", Data: "1.2.3.4", TTL: 300}) {
 			t.Fatal("create failed")
 		}
 	}
@@ -184,8 +185,8 @@ func TestDomainListIsCached(t *testing.T) {
 
 	// After the TTL it is fetched again, once.
 	clock = clock.Add(DefaultDomainCacheTTL + time.Second)
-	_, _ = c.GetDomains()
-	_, _ = c.GetDomains()
+	_, _ = c.GetDomains(context.Background())
+	_, _ = c.GetDomains(context.Background())
 	if n := countDomainCalls(calls); n != 2 {
 		t.Errorf("expected 2 /domains calls after expiry, got %d", n)
 	}
@@ -201,8 +202,8 @@ func TestDomainCacheTTLZeroDisablesCache(t *testing.T) {
 	var calls []call
 	c := newFakeClient(nil, &calls)
 	c.SetDomainCacheTTL(0)
-	_, _ = c.GetDomains()
-	_, _ = c.GetDomains()
+	_, _ = c.GetDomains(context.Background())
+	_, _ = c.GetDomains(context.Background())
 	if n := countDomainCalls(calls); n != 2 {
 		t.Errorf("expected 2 /domains calls with cache disabled, got %d", n)
 	}
@@ -213,7 +214,7 @@ func TestStaleDomainListServedOnError(t *testing.T) {
 	c := newFakeClient(nil, &calls)
 	clock := time.Now()
 	c.now = func() time.Time { return clock }
-	if _, err := c.GetDomains(); err != nil {
+	if _, err := c.GetDomains(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -227,7 +228,7 @@ func TestStaleDomainListServedOnError(t *testing.T) {
 	})
 
 	clock = clock.Add(2 * time.Hour)
-	domains, err := c.GetDomains()
+	domains, err := c.GetDomains(context.Background())
 	if err != nil || len(domains) != 1 {
 		t.Fatalf("expected stale list on API error, got %v, %v", domains, err)
 	}
@@ -235,7 +236,7 @@ func TestStaleDomainListServedOnError(t *testing.T) {
 	// With nothing cached the error is returned.
 	c2 := newFakeClient(nil, &calls)
 	c2.http.Transport = c.http.Transport
-	if _, err := c2.GetDomains(); err == nil {
+	if _, err := c2.GetDomains(context.Background()); err == nil {
 		t.Error("expected error without a cached list")
 	}
 }
@@ -265,7 +266,7 @@ func TestCNAMEMatchIgnoresTrailingDot(t *testing.T) {
 	c := newFakeClient(stored, &calls)
 	for _, data := range []string{"x.example.no", "x.example.no."} {
 		calls = nil
-		if err := c.DeleteRecord("example.com", DNSRecord{Host: "www", Type: "CNAME", Data: data}); err != nil {
+		if err := c.DeleteRecord(context.Background(), "example.com", DNSRecord{Host: "www", Type: "CNAME", Data: data}); err != nil {
 			t.Fatalf("delete with %q: %v", data, err)
 		}
 		if got := lastCall(t, calls); got.method != "DELETE" || got.path != "/domains/1/dns/8" {
@@ -274,7 +275,7 @@ func TestCNAMEMatchIgnoresTrailingDot(t *testing.T) {
 	}
 
 	calls = nil
-	if err := c.DeleteRecord("example.com", DNSRecord{Host: "rel", Type: "CNAME", Data: "target.example.com"}); err != nil {
+	if err := c.DeleteRecord(context.Background(), "example.com", DNSRecord{Host: "rel", Type: "CNAME", Data: "target.example.com"}); err != nil {
 		t.Fatalf("delete relative: %v", err)
 	}
 	if got := lastCall(t, calls); got.path != "/domains/1/dns/9" {
@@ -282,12 +283,12 @@ func TestCNAMEMatchIgnoresTrailingDot(t *testing.T) {
 	}
 
 	// a desired target is absolute, so "target" must not match the relative "target"
-	if err := c.DeleteRecord("example.com", DNSRecord{Host: "rel", Type: "CNAME", Data: "target"}); err == nil {
+	if err := c.DeleteRecord(context.Background(), "example.com", DNSRecord{Host: "rel", Type: "CNAME", Data: "target"}); err == nil {
 		t.Error("expected no match for a different hostname")
 	}
 
 	calls = nil
-	ok := c.UpdateRecord("example.com",
+	ok := c.UpdateRecord(context.Background(), "example.com",
 		DNSRecord{Host: "www", Type: "CNAME", Data: "x.example.no"},
 		DNSRecord{Host: "www", Type: "CNAME", Data: "y.example.no", TTL: 600})
 	if !ok {
@@ -298,5 +299,56 @@ func TestCNAMEMatchIgnoresTrailingDot(t *testing.T) {
 	_ = json.Unmarshal([]byte(got.body), &m)
 	if got.method != "PUT" || got.path != "/domains/1/dns/8" || m["data"] != "y.example.no" {
 		t.Errorf("unexpected call %+v", got)
+	}
+}
+
+// blockingClient returns a client whose transport never answers; it only returns
+// when the request's context ends, like a hung connection.
+func blockingClient() *Client {
+	c := NewClient("token", "secret")
+	c.BaseURL = "http://fake"
+	c.http.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		<-r.Context().Done()
+		return nil, r.Context().Err()
+	})
+	return c
+}
+
+func TestDefaultAPITimeout(t *testing.T) {
+	if got := NewClient("t", "s").http.Timeout; got != DefaultAPITimeout {
+		t.Errorf("default timeout = %v, want %v", got, DefaultAPITimeout)
+	}
+}
+
+func TestRequestTimesOut(t *testing.T) {
+	c := blockingClient()
+	c.SetTimeout(20 * time.Millisecond)
+	start := time.Now()
+	_, err := c.GetRecords(context.Background(), 1)
+	if err == nil {
+		t.Fatal("expected a timeout error")
+	}
+	if time.Since(start) > 2*time.Second {
+		t.Errorf("request took %v, the timeout did not apply", time.Since(start))
+	}
+}
+
+func TestRequestCancelledByContext(t *testing.T) {
+	c := blockingClient()
+	c.SetTimeout(0) // only the context can end the request
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.GetRecords(ctx, 1)
+		done <- err
+	}()
+	cancel()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("expected an error after cancel")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("in-flight request was not cancelled with its context")
 	}
 }

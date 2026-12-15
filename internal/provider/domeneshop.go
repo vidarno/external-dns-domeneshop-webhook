@@ -28,6 +28,11 @@ func (p *Provider) SetDryRun(dryRun bool) {
 	p.dryRun = dryRun
 }
 
+// SetAPITimeout sets the time limit for each request to the Domeneshop API.
+func (p *Provider) SetAPITimeout(d time.Duration) {
+	p.domeneshopClient.SetTimeout(d)
+}
+
 // SetDomainCacheTTL sets how long the Domeneshop domain list is cached.
 func (p *Provider) SetDomainCacheTTL(ttl time.Duration) {
 	p.domeneshopClient.SetDomainCacheTTL(ttl)
@@ -40,7 +45,7 @@ func (p *Provider) createRecord(ctx context.Context, zone string, ep *endpoint.E
 		log.Info("dry run: would create record")
 		return true
 	}
-	if !p.domeneshopClient.CreateRecord(zone, rec) {
+	if !p.domeneshopClient.CreateRecord(ctx, zone, rec) {
 		log.Error("failed to create record", "domain", zone)
 		return false
 	}
@@ -55,7 +60,7 @@ func (p *Provider) updateRecord(ctx context.Context, zone string, ep *endpoint.E
 		log.Info("dry run: would update record")
 		return true
 	}
-	if !p.domeneshopClient.UpdateRecord(zone, oldRec, newRec) {
+	if !p.domeneshopClient.UpdateRecord(ctx, zone, oldRec, newRec) {
 		log.Error("failed to update record", "domain", zone)
 		return false
 	}
@@ -70,7 +75,7 @@ func (p *Provider) deleteRecord(ctx context.Context, zone string, ep *endpoint.E
 		log.Info("dry run: would delete record")
 		return true
 	}
-	if err := p.domeneshopClient.DeleteRecord(zone, rec); err != nil {
+	if err := p.domeneshopClient.DeleteRecord(ctx, zone, rec); err != nil {
 		log.Error("failed to delete record", "domain", zone, "error", err)
 		return false
 	}
@@ -239,7 +244,7 @@ func (p *Provider) Records(ctx context.Context) ([]*endpoint.Endpoint, error) {
 	endpoints := make([]*endpoint.Endpoint, 0)
 
 	// Get all domains
-	domains, err := p.domeneshopClient.GetDomains()
+	domains, err := p.domeneshopClient.GetDomains(ctx)
 	if err != nil {
 		log.Error("failed to get domains", "error", err)
 		return nil, fmt.Errorf("failed to get domains: %w", err)
@@ -247,7 +252,7 @@ func (p *Provider) Records(ctx context.Context) ([]*endpoint.Endpoint, error) {
 
 	// Get all records for each domain
 	for _, domain := range domains {
-		records, err := p.domeneshopClient.GetRecords(domain.ID)
+		records, err := p.domeneshopClient.GetRecords(ctx, domain.ID)
 		if err != nil {
 			log.Error("failed to get records", "domain", domain.Name, "error", err)
 			return nil, fmt.Errorf("failed to get records for domain %s: %w", domain.Name, err)
@@ -276,7 +281,7 @@ func (p *Provider) Records(ctx context.Context) ([]*endpoint.Endpoint, error) {
 // getDomainZone returns the name of the Domeneshop domain that DNSName belongs to.
 // If several domains match (e.g. example.com and sub.example.com), the longest one wins.
 func getDomainZone(ctx context.Context, client *domeneshop.Client, DNSName string) (string, bool) {
-	domains, err := client.GetDomains()
+	domains, err := client.GetDomains(ctx)
 	if err != nil {
 		logging.FromContext(ctx).Error("failed to get domains", "error", err)
 		return "", false
