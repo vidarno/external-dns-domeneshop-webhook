@@ -121,6 +121,12 @@ func (p *Provider) AdjustEndpoints(ctx context.Context, body io.ReadCloser) ([]b
 }
 func (p *Provider) ApplyChanges(ctx context.Context, body io.ReadCloser) (error string) {
 	log := logging.FromContext(ctx)
+	// Records are listed once per domain for this call and kept in step with our own writes.
+	ctx = domeneshop.WithRecordCache(ctx)
+	callsBefore := p.domeneshopClient.APICalls()
+	defer func() {
+		log.Debug("apply changes API calls", "calls", p.domeneshopClient.APICalls()-callsBefore)
+	}()
 	var changes plan.Changes
 	if err := json.NewDecoder(body).Decode(&changes); err != nil {
 		log.Warn("failed to decode changes", "error", err)
