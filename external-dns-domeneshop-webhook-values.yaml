@@ -29,7 +29,7 @@ provider:
   webhook:
     image:
       repository: ghcr.io/vidarno/external-dns-domeneshop-webhook
-      tag: 0.3.0
+      tag: 0.4.0
     env:
       # Optional: LOG_LEVEL (debug, info, warn, error; default info) and
       # LOG_FORMAT (text or json; default text), e.g.
